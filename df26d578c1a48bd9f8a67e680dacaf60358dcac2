@@ -1,0 +1,2 @@
+lisa-addressed:
+- gofmt alignment in templates_test.go (self-review: gofmt -l flagged it; golangci-lint's standard set has no formatter).
