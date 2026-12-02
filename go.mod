@@ -4,18 +4,9 @@ go 1.26.1
 
 toolchain go1.27.4
 
-// Until the effectors release candidates exist, build against sibling checkouts of the
-// agent and api effectors stacks (../agent, ../api). The agent replaces the api the same
-// way, and the tests use the api's pkg/effector/params, so both are replaced here. The
-// final PR of this stack removes both replaces and requires agent v0.10.0-rc1 and api
-// v0.23.0-rc1.
-replace github.com/compliance-framework/agent => ../agent
-
-replace github.com/compliance-framework/api => ../api
-
 require (
-	github.com/compliance-framework/agent v0.0.0
-	github.com/compliance-framework/api v0.22.5
+	github.com/compliance-framework/agent v0.10.0-rc1
+	github.com/compliance-framework/api v0.23.0-rc1
 	github.com/hashicorp/go-plugin v1.8.0
 	github.com/slack-go/slack v0.36.0
 	github.com/stretchr/testify v1.12.1
