@@ -1,0 +1,2 @@
+lisa-addressed:
+- directory: separate channel/user listCaches, single in-flight load per cache on a detached ctx (10m), no lock across Slack calls, waiters honour ctx (6a4c1c6). conversations.list paging tested.
