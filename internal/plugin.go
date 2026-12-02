@@ -115,9 +115,37 @@ func (p *Plugin) Clear(ctx context.Context, req *proto.EffectRequest) (*proto.Re
 	return p.handle(ctx, req, true), nil
 }
 
-// Reconcile is not implemented yet: it reports no outcomes.
-func (p *Plugin) Reconcile(context.Context, *proto.ReconcileRequest) (*proto.ReconcileResponse, error) {
-	return &proto.ReconcileResponse{}, nil
+// Reconcile posts missing messages, edits those whose rendered content changed (re-posting
+// one whose edit finds it deleted), and resolves messages of subjects no longer listed (or of
+// inactive effects, unless on_clear is none). Messages that didn't change aren't touched. It
+// returns outcomes only for effects whose messages it changed, or that failed.
+func (p *Plugin) Reconcile(ctx context.Context, req *proto.ReconcileRequest) (*proto.ReconcileResponse, error) {
+	resp := &proto.ReconcileResponse{}
+	for _, er := range req.GetEffects() {
+		if ctx.Err() != nil {
+			break
+		}
+		r, res := p.prepare(er)
+		if res != nil {
+			if r != nil {
+				resp.Outcomes = append(resp.Outcomes, &proto.ReconcileOutcome{EffectId: r.eff.ID, Result: res})
+			}
+			continue
+		}
+		switch r.eff.State {
+		case StateActive, StateFinished:
+			r.converge(ctx, false)
+		case StateInactive:
+			r.clear(ctx, clearReason(r.eff.Transition))
+		default:
+			continue
+		}
+		if r.changed || len(r.errs) > 0 {
+			resp.Outcomes = append(resp.Outcomes, &proto.ReconcileOutcome{EffectId: r.eff.ID, Result: r.result(ctx)})
+		}
+		r.finish()
+	}
+	return resp, nil
 }
 
 func (p *Plugin) handle(ctx context.Context, req *proto.EffectRequest, clear bool) *proto.Result {
@@ -216,6 +244,9 @@ type run struct {
 	changed bool     // a message was posted or resolved
 	errs    []string // failures, reported as the result's message
 	stopped bool     // stop calling Slack (rate limited, or no conversation)
+
+	resolvedHere bool // the conversation was resolved in this call, not read from refs
+	forgot       bool // the stored conversation was gone and has been dropped
 }
 
 func (r *run) fail(err error) {
@@ -246,7 +277,23 @@ func (r *run) conversation(ctx context.Context) (string, bool) {
 		return "", false
 	}
 	r.refs.Conversation = res.Conversation
+	r.resolvedHere = true
 	return res.Conversation, true
+}
+
+// forgetConversation drops the stored conversation conv, with every message in it, when Slack
+// answers channel_not_found for it (the channel was deleted, or the refs come from another
+// workspace): the call then resolves the target again and posts afresh, instead of failing on
+// the same refs forever. It applies once per call, and only to a conversation read from refs;
+// a conversation the target just resolved to fails as usual.
+func (r *run) forgetConversation(conv string) bool {
+	if r.forgot || r.resolvedHere || r.refs.Conversation == "" || conv != r.refs.Conversation {
+		return false
+	}
+	r.forgot, r.changed = true, true
+	r.refs.Conversation = ""
+	r.refs.Messages = map[string]*MessageRef{}
+	return true
 }
 
 // converge posts a message for every listed subject without an open one (worded per
@@ -326,8 +373,17 @@ func (r *run) replyOpen(ctx context.Context, path string) {
 			r.errs = append(r.errs, err.Error())
 			return
 		}
+		forgot := r.forgot
 		if text == "" || r.reply(ctx, ref.TS, text) {
 			ref.ReplyGeneration = r.eff.Generation
+			continue
+		}
+		if !forgot && r.forgot {
+			// The conversation is gone: post every subject afresh, then reply in the new
+			// threads (forgetConversation applies once, so this runs once).
+			r.converge(ctx, false)
+			r.replyOpen(ctx, path)
+			return
 		}
 	}
 }
@@ -359,7 +415,10 @@ func (r *run) upsertOpen(ctx context.Context, s Subject, force bool) {
 		if !notFound {
 			return
 		}
-		// The message was deleted: post it again.
+		// The message was deleted, or its conversation is gone: post it again.
+		if conv, ok = r.conversation(ctx); !ok {
+			return
+		}
 	}
 	ts, ok := r.post(ctx, conv, msg, "")
 	if !ok {
@@ -466,14 +525,25 @@ func (r *run) post(ctx context.Context, conv string, msg message, thread string)
 		_, ts, err = r.client.PostMessageContext(ctx, conv, opts...)
 		return err
 	})
-	if err != nil {
-		r.fail(err)
+	if err == nil {
+		return ts, true
+	}
+	if slackErrorCode(err) == "channel_not_found" && r.forgetConversation(conv) {
+		if thread != "" {
+			// The thread went with the conversation: the caller posts afresh.
+			return "", false
+		}
+		if conv, ok := r.conversation(ctx); ok {
+			return r.post(ctx, conv, msg, "")
+		}
 		return "", false
 	}
-	return ts, true
+	r.fail(err)
+	return "", false
 }
 
-// edit updates a message. notFound reports Slack's message_not_found.
+// edit updates a message. notFound reports Slack's message_not_found, or a stored
+// conversation that is gone (forgetConversation dropped it).
 func (r *run) edit(ctx context.Context, conv, ts string, msg message) (notFound, ok bool) {
 	if r.stopped {
 		return false, false
@@ -485,8 +555,13 @@ func (r *run) edit(ctx context.Context, conv, ts string, msg message) (notFound,
 	if err == nil {
 		return false, true
 	}
-	if slackErrorCode(err) == "message_not_found" {
+	switch slackErrorCode(err) {
+	case "message_not_found":
 		return true, false
+	case "channel_not_found":
+		if r.forgetConversation(conv) {
+			return true, false
+		}
 	}
 	r.fail(err)
 	return false, false
