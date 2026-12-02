@@ -235,7 +235,7 @@ func (f *fakeSlack) postMessage(w http.ResponseWriter, r *http.Request) {
 	}
 	ts := fmt.Sprintf("1764500000.%06d", f.nextTS)
 	f.nextTS++
-	m := &fakeMessage{Channel: ch, TS: ts, ThreadTS: thread, Text: r.Form.Get("text"), Blocks: unescapeJSON(r.Form.Get("blocks")), LinkNames: r.Form.Get("link_names") == "true" || r.Form.Get("link_names") == "1"}
+	m := &fakeMessage{Channel: ch, TS: ts, ThreadTS: thread, Text: r.Form.Get("text"), Blocks: unescapeJSON(r.Form.Get("blocks")), LinkNames: linkNames(r)}
 	f.posts = append(f.posts, m)
 	f.messages[ch+"/"+ts] = m
 	writeJSON(w, map[string]any{"ok": true, "channel": ch, "ts": ts})
@@ -255,11 +255,15 @@ func (f *fakeSlack) update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	m.Text, m.Blocks = r.Form.Get("text"), unescapeJSON(r.Form.Get("blocks"))
-	f.updates = append(f.updates, &fakeMessage{Channel: ch, TS: ts, Text: m.Text, Blocks: m.Blocks})
+	f.updates = append(f.updates, &fakeMessage{Channel: ch, TS: ts, Text: m.Text, Blocks: m.Blocks, LinkNames: linkNames(r)})
 	writeJSON(w, map[string]any{"ok": true, "channel": ch, "ts": ts, "text": m.Text})
 }
 
 func (f *fakeSlack) permalink(w http.ResponseWriter, r *http.Request) {
 	ch, ts := r.Form.Get("channel"), r.Form.Get("message_ts")
 	writeJSON(w, map[string]any{"ok": true, "channel": ch, "permalink": fmt.Sprintf("https://acme.slack.com/archives/%s/p%s", ch, strings.ReplaceAll(ts, ".", ""))})
+}
+
+func linkNames(r *http.Request) bool {
+	return r.Form.Get("link_names") == "true" || r.Form.Get("link_names") == "1"
 }

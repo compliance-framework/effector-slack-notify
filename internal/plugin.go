@@ -443,15 +443,13 @@ func (r *run) postEvent(ctx context.Context) {
 }
 
 func (r *run) msgOptions(msg message) []slack.MsgOption {
-	opts := []slack.MsgOption{
+	// No link_names: Slack would turn an "@channel" or group handle in evidence data into a
+	// mention. Operator mentions are explicit <!…> markup (see mentionLine).
+	return []slack.MsgOption{
 		slack.MsgOptionText(msg.Text, false),
 		slack.MsgOptionBlocks(msg.Blocks...),
 		slack.MsgOptionDisableLinkUnfurl(),
 	}
-	if r.channel {
-		opts = append(opts, slack.MsgOptionLinkNames(true))
-	}
-	return opts
 }
 
 func (r *run) post(ctx context.Context, conv string, msg message, thread string) (string, bool) {
@@ -515,14 +513,13 @@ func (r *run) result(ctx context.Context) *proto.Result {
 		res.Message = fmt.Sprintf("%d open Slack message(s)", open)
 	}
 	if r.refs.Conversation != "" {
-		known := r.eff.appliedPermalinks()
 		for _, key := range r.refs.sortedKeys() {
 			m := r.refs.Messages[key]
 			title := m.Title
 			if title == "" {
 				title = key
 			}
-			href := r.permalink(ctx, m, known[title])
+			href := r.permalink(ctx, m)
 			if href == "" {
 				continue
 			}
@@ -538,17 +535,13 @@ func (r *run) result(ctx context.Context) *proto.Result {
 	return res
 }
 
-// permalink returns a message's permalink: the one kept in its ref, else the one the API
-// sent back in applied.links for it (after a restart), else chat.getPermalink (unless Slack
-// calls stopped). It is kept in the ref, so it is fetched once per message. Failures only
-// drop the link.
-func (r *run) permalink(ctx context.Context, m *MessageRef, known string) string {
+// permalink returns a message's permalink: the one kept in its ref (refs come back from the
+// API after a restart), else chat.getPermalink (unless Slack calls stopped). It is kept in
+// the ref, so it is fetched once per message; a re-posted message has a new ref, so it gets
+// its own. Failures only drop the link.
+func (r *run) permalink(ctx context.Context, m *MessageRef) string {
 	if m.Permalink != "" || m.TS == "" {
 		return m.Permalink
-	}
-	if strings.HasPrefix(known, "https://") {
-		m.Permalink = known
-		return known
 	}
 	if r.stopped {
 		return ""

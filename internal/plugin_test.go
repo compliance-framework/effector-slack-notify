@@ -402,6 +402,70 @@ func TestClearHonoursOnClear(t *testing.T) {
 	}
 }
 
+// Evidence data that looks like a mention stays plain text in posts, edits and replies:
+// nothing is sent with link_names and every mrkdwn object is verbatim.
+func TestDataMentionsArePlainText(t *testing.T) {
+	f := newFakeSlack(t)
+	p := newPlugin(t, f)
+	a := subject(subjA, "@channel deploy", map[string]string{"owner": "@security-team"})
+	b := subject(subjB, "@here B", map[string]string{"owner": "@group"})
+	cfg := map[string]any{"mention": []any{"S0GROUP01"}}
+	params := map[string]any{"on": map[string]any{
+		"activated": map[string]any{"title": "{{.Subject.Title}}", "text": "{{.Subject.Title}} {{index .Subject.Labels \"owner\"}}"},
+		"repeated":  map[string]any{"text": "still {{.Subject.Title}}"},
+	}}
+	e := baseEffect("slack-channel:C0PLATFORM1", a, b)
+	e.Generation = 5
+	e = withRefs(e, "C0PLATFORM1", map[string]*MessageRef{subjB: {TS: "1.000002", State: MessageOpen}})
+	f.seed("C0PLATFORM1", "1.000002")
+	res, err := p.Apply(ctx(t), withParams(t, request(t, e, cfg), params))
+	require.NoError(t, err)
+	require.Equal(t, effector.StatusApplied, res.GetStatus(), res.GetMessage())
+
+	e.Generation, e.Transition, e.RepeatCount, e.MaxRepeats = 6, TransitionRepeated, 1, 3
+	e.Applied = &Applied{Generation: 5, Status: "applied", Refs: res.GetRefs().AsMap()}
+	res, err = p.Apply(ctx(t), withParams(t, request(t, e, cfg), params))
+	require.NoError(t, err)
+	require.Equal(t, effector.StatusApplied, res.GetStatus(), res.GetMessage())
+
+	sent := append(append(f.topLevelPosts(), f.allUpdates()...), f.replies()...)
+	require.Len(t, f.topLevelPosts(), 1)
+	require.Len(t, f.allUpdates(), 1)
+	require.Len(t, f.replies(), 2)
+	for _, m := range sent {
+		assert.False(t, m.LinkNames, "link_names is never sent")
+		assert.Equal(t, strings.Count(m.Blocks, `"type":"mrkdwn"`), strings.Count(m.Blocks, `"verbatim":true`), "every mrkdwn object is verbatim")
+		for _, special := range []string{"<!channel>", "<!here>", "<!everyone>"} {
+			assert.NotContains(t, m.Text+m.Blocks, special)
+		}
+	}
+	assert.Contains(t, f.topLevelPosts()[0].Blocks, "@channel deploy @security-team")
+	assert.Contains(t, f.topLevelPosts()[0].Blocks, "<!subteam^S0GROUP01>", "the operator's mention is linked")
+	assert.Contains(t, f.allUpdates()[0].Blocks, "@here B @group")
+}
+
+// A message posted again (its old one was deleted) links to the new message, not the old
+// one's permalink.
+func TestRepostedMessageGetsItsOwnPermalink(t *testing.T) {
+	f := newFakeSlack(t)
+	p := newPlugin(t, f)
+	a := subject(subjA, "A", nil)
+	old := "https://acme.slack.com/archives/" + dmAlice + "/p1000001"
+	e := baseEffect("slack-handle:alice", a)
+	e.Generation = 5
+	e = withRefs(e, dmAlice, map[string]*MessageRef{subjA: {TS: "1.000001", State: MessageOpen, Title: "A", Permalink: old}})
+	e.Applied.Links = []AppliedLink{{Rel: "message", Href: old, Title: "A"}}
+	res, err := p.Apply(ctx(t), request(t, e, nil)) // 1.000001 isn't seeded: deleted
+	require.NoError(t, err)
+	require.Equal(t, effector.StatusApplied, res.GetStatus(), res.GetMessage())
+	require.Len(t, f.topLevelPosts(), 1)
+	ts := f.topLevelPosts()[0].TS
+	want := "https://acme.slack.com/archives/" + dmAlice + "/p" + strings.ReplaceAll(ts, ".", "")
+	require.Len(t, res.GetLinks(), 1)
+	assert.Equal(t, want, res.GetLinks()[0].GetHref())
+	assert.Equal(t, want, resultRefs(t, res).Messages[subjA].Permalink)
+}
+
 func TestConfigure(t *testing.T) {
 	f := newFakeSlack(t)
 	tests := []struct {
