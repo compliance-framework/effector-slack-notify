@@ -2,6 +2,7 @@ package internal
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"sort"
 	"strconv"
@@ -12,8 +13,8 @@ import (
 	"github.com/slack-go/slack/slacktest"
 )
 
-// fakeSlack is a Slack workspace on top of slacktest: channels, users and DMs, with
-// per-method rate limits.
+// fakeSlack is a Slack workspace on top of slacktest: channels, users, DMs and messages,
+// with per-method rate limits.
 type fakeSlack struct {
 	t      *testing.T
 	server *slacktest.Server
@@ -22,12 +23,21 @@ type fakeSlack struct {
 	channels  map[string]string // name -> ID
 	users     []map[string]any
 	emails    map[string]string // email -> user ID
+	messages  map[string]*fakeMessage
+	nextTS    int
 	calls     map[string]int
+	posts     []*fakeMessage // every chat.postMessage, in order
+	updates   []*fakeMessage // every chat.update, in order
 	rateLimit map[string]int // method -> remaining 429 responses
 
 	pageSize int                      // conversations.list page size; 0 answers in one page
 	cursors  []string                 // every conversations.list cursor received, in order
 	block    map[string]chan struct{} // method -> answered once the channel is closed
+}
+
+type fakeMessage struct {
+	Channel, TS, ThreadTS, Text, Blocks string
+	LinkNames                           bool
 }
 
 func newFakeSlack(t *testing.T) *fakeSlack {
@@ -36,6 +46,8 @@ func newFakeSlack(t *testing.T) *fakeSlack {
 		t:         t,
 		channels:  map[string]string{"platform-alerts": "C0PLATFORM1", "payments": "C0PAYMENTS1"},
 		emails:    map[string]string{},
+		messages:  map[string]*fakeMessage{},
+		nextTS:    1,
 		calls:     map[string]int{},
 		rateLimit: map[string]int{},
 		block:     map[string]chan struct{}{},
@@ -52,6 +64,9 @@ func newFakeSlack(t *testing.T) *fakeSlack {
 		"/users.list":          f.usersList,
 		"/users.lookupByEmail": f.lookupByEmail,
 		"/conversations.open":  f.conversationsOpen,
+		"/chat.postMessage":    f.postMessage,
+		"/chat.update":         f.update,
+		"/chat.getPermalink":   f.permalink,
 	}
 	f.server = slacktest.NewTestServer(func(c slacktest.Customize) {
 		for path, h := range handlers {
@@ -94,6 +109,44 @@ func (f *fakeSlack) callCount(method string) int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.calls[method]
+}
+
+// seed adds an existing message, as if posted by an earlier call.
+func (f *fakeSlack) seed(channel, ts string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.messages[channel+"/"+ts] = &fakeMessage{Channel: channel, TS: ts, Text: "seeded"}
+}
+
+// topLevelPosts and replies split chat.postMessage calls.
+func (f *fakeSlack) topLevelPosts() []*fakeMessage {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []*fakeMessage
+	for _, m := range f.posts {
+		if m.ThreadTS == "" {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+func (f *fakeSlack) replies() []*fakeMessage {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []*fakeMessage
+	for _, m := range f.posts {
+		if m.ThreadTS != "" {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+func (f *fakeSlack) allUpdates() []*fakeMessage {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]*fakeMessage(nil), f.updates...)
 }
 
 func writeJSON(w http.ResponseWriter, v any) {
@@ -153,4 +206,60 @@ func (f *fakeSlack) conversationsOpen(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, map[string]any{"ok": true, "channel": map[string]any{"id": "D" + user[1:]}})
+}
+
+func (f *fakeSlack) knownConversationLocked(ch string) bool {
+	if strings.HasPrefix(ch, "D") {
+		return true
+	}
+	for _, id := range f.channels {
+		if id == ch {
+			return true
+		}
+	}
+	return false
+}
+
+func (f *fakeSlack) postMessage(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	ch := r.Form.Get("channel")
+	if !f.knownConversationLocked(ch) {
+		slackError(w, "channel_not_found")
+		return
+	}
+	thread := r.Form.Get("thread_ts")
+	if thread != "" && f.messages[ch+"/"+thread] == nil {
+		slackError(w, "thread_not_found")
+		return
+	}
+	ts := fmt.Sprintf("1764500000.%06d", f.nextTS)
+	f.nextTS++
+	m := &fakeMessage{Channel: ch, TS: ts, ThreadTS: thread, Text: r.Form.Get("text"), Blocks: unescapeJSON(r.Form.Get("blocks")), LinkNames: r.Form.Get("link_names") == "true" || r.Form.Get("link_names") == "1"}
+	f.posts = append(f.posts, m)
+	f.messages[ch+"/"+ts] = m
+	writeJSON(w, map[string]any{"ok": true, "channel": ch, "ts": ts})
+}
+
+func (f *fakeSlack) update(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	ch, ts := r.Form.Get("channel"), r.Form.Get("ts")
+	if !f.knownConversationLocked(ch) {
+		slackError(w, "channel_not_found")
+		return
+	}
+	m := f.messages[ch+"/"+ts]
+	if m == nil {
+		slackError(w, "message_not_found")
+		return
+	}
+	m.Text, m.Blocks = r.Form.Get("text"), unescapeJSON(r.Form.Get("blocks"))
+	f.updates = append(f.updates, &fakeMessage{Channel: ch, TS: ts, Text: m.Text, Blocks: m.Blocks})
+	writeJSON(w, map[string]any{"ok": true, "channel": ch, "ts": ts, "text": m.Text})
+}
+
+func (f *fakeSlack) permalink(w http.ResponseWriter, r *http.Request) {
+	ch, ts := r.Form.Get("channel"), r.Form.Get("message_ts")
+	writeJSON(w, map[string]any{"ok": true, "channel": ch, "permalink": fmt.Sprintf("https://acme.slack.com/archives/%s/p%s", ch, strings.ReplaceAll(ts, ".", ""))})
 }

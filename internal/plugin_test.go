@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/compliance-framework/agent/effector"
 	"github.com/compliance-framework/agent/effector/proto"
@@ -16,6 +17,390 @@ import (
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/structpb"
 )
+
+func newPlugin(t *testing.T, f *fakeSlack) *Plugin {
+	t.Helper()
+	p := New()
+	cfg, err := structpb.NewStruct(map[string]any{"bot_token": "xoxb-test", "api_url": f.url()})
+	require.NoError(t, err)
+	_, err = p.Configure(context.Background(), &proto.ConfigureRequest{Config: cfg}, nil)
+	require.NoError(t, err)
+	return p
+}
+
+func request(t *testing.T, eff *Effect, actionCfg map[string]any) *proto.EffectRequest {
+	t.Helper()
+	doc, err := json.Marshal(eff)
+	require.NoError(t, err)
+	var cfg *structpb.Struct
+	if actionCfg != nil {
+		cfg, err = structpb.NewStruct(actionCfg)
+		require.NoError(t, err)
+	}
+	return &proto.EffectRequest{Action: eff.Action.EffectorAction, ActionConfig: cfg, EffectDocument: doc}
+}
+
+// openDigest is the digest of s's open message rendered with the default params.
+func openDigest(t *testing.T, e *Effect, s Subject) string {
+	t.Helper()
+	rd, err := newRenderer(DefaultParams(), &ActionConfig{}, false)
+	require.NoError(t, err)
+	m, err := rd.open(e, s)
+	require.NoError(t, err)
+	return m.digest()
+}
+
+func ctx(t *testing.T) context.Context {
+	c, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	t.Cleanup(cancel)
+	return c
+}
+
+func resultRefs(t *testing.T, res *proto.Result) *Refs {
+	t.Helper()
+	require.NotNil(t, res.GetRefs(), "result has refs")
+	return decodeRefs(res.GetRefs().AsMap())
+}
+
+func texts(ms []*fakeMessage) []string {
+	var out []string
+	for _, m := range ms {
+		out = append(out, m.Text)
+	}
+	return out
+}
+
+// TestTransitions runs each transition against a fake Slack, starting from refs the API
+// sends back (applied.refs) and messages that already exist.
+func TestTransitions(t *testing.T) {
+	a := subject(subjA, "Branch protection on main", map[string]string{"owner": "alice", "_agent": "x"})
+	b := subject(subjB, "Signed commits", map[string]string{"owner": "alice"})
+	c := subject(subjC, "Secret scanning", map[string]string{"owner": "alice"})
+
+	openAB := map[string]*MessageRef{
+		subjA: {TS: "1.000001", State: MessageOpen, Title: a.Title, URL: a.URL},
+		subjB: {TS: "1.000002", State: MessageOpen, Title: b.Title, URL: b.URL},
+	}
+	cloneMsgs := func(in map[string]*MessageRef) map[string]*MessageRef {
+		out := map[string]*MessageRef{}
+		for k, v := range in {
+			c := *v
+			out[k] = &c
+		}
+		return out
+	}
+
+	tests := []struct {
+		name  string
+		clear bool
+		// effect builds the effect; seeded is the messages that exist in Slack (ts in dmAlice).
+		effect  func() *Effect
+		seeded  []string
+		deleted []string
+
+		wantStatus  string
+		wantMessage string
+		wantPosts   int
+		wantUpdates int
+		wantReplies []string
+		wantStates  map[string]string
+		wantUpdated string // substring every update's text must contain
+	}{
+		{
+			name:        "activated posts one message per subject",
+			effect:      func() *Effect { return baseEffect("slack-handle:alice", a, b) },
+			wantStatus:  effector.StatusApplied,
+			wantPosts:   2,
+			wantStates:  map[string]string{subjA: MessageOpen, subjB: MessageOpen},
+			wantReplies: nil,
+		},
+		{
+			name: "activated edits existing messages and posts missing ones",
+			effect: func() *Effect {
+				e := baseEffect("slack-handle:alice", a, b, c)
+				e.Generation = 5
+				return withRefs(e, dmAlice, cloneMsgs(openAB))
+			},
+			seeded:      []string{"1.000001", "1.000002"},
+			wantStatus:  effector.StatusApplied,
+			wantPosts:   1,
+			wantUpdates: 2,
+			wantStates:  map[string]string{subjA: MessageOpen, subjB: MessageOpen, subjC: MessageOpen},
+		},
+		{
+			name: "redelivered edits every open message again",
+			effect: func() *Effect {
+				e := baseEffect("slack-handle:alice", a, b)
+				e.Generation, e.Transition = 5, TransitionRedelivered
+				return withRefs(e, dmAlice, cloneMsgs(openAB))
+			},
+			seeded:      []string{"1.000001", "1.000002"},
+			wantStatus:  effector.StatusApplied,
+			wantUpdates: 2,
+			wantStates:  map[string]string{subjA: MessageOpen, subjB: MessageOpen},
+		},
+		{
+			name: "activated re-posts a deleted message",
+			effect: func() *Effect {
+				e := baseEffect("slack-handle:alice", a, b)
+				e.Generation = 5
+				return withRefs(e, dmAlice, cloneMsgs(openAB))
+			},
+			seeded:      []string{"1.000002"}, // A's message was deleted
+			wantStatus:  effector.StatusApplied,
+			wantPosts:   1,
+			wantUpdates: 1,
+			wantStates:  map[string]string{subjA: MessageOpen, subjB: MessageOpen},
+		},
+		{
+			name: "updated posts entered, resolves left with a reply, leaves unchanged alone",
+			effect: func() *Effect {
+				e := baseEffect("slack-handle:alice", b, c)
+				e.Generation, e.Transition = 5, TransitionUpdated
+				e.Trigger.Changes = Changes{Entered: []string{subjC}, Left: []string{subjA}}
+				msgs := cloneMsgs(openAB)
+				// B's digest is what this plugin renders for it, so it isn't edited.
+				msgs[subjB].Digest = openDigest(t, e, b)
+				return withRefs(e, dmAlice, msgs)
+			},
+			seeded:      []string{"1.000001", "1.000002"},
+			wantStatus:  effector.StatusApplied,
+			wantPosts:   1,
+			wantUpdates: 1,
+			wantReplies: []string{"No longer matching."},
+			wantStates:  map[string]string{subjA: MessageResolved, subjB: MessageOpen, subjC: MessageOpen},
+			wantUpdated: "No longer matching",
+		},
+		{
+			name: "updated edits a subject whose document changed",
+			effect: func() *Effect {
+				e := baseEffect("slack-handle:alice", a, b)
+				e.Generation, e.Transition = 5, TransitionUpdated
+				msgs := cloneMsgs(openAB)
+				msgs[subjB].Digest = openDigest(t, e, b)
+				msgs[subjA].Digest = "stale"
+				return withRefs(e, dmAlice, msgs)
+			},
+			seeded:      []string{"1.000001", "1.000002"},
+			wantStatus:  effector.StatusApplied,
+			wantUpdates: 1,
+			wantStates:  map[string]string{subjA: MessageOpen, subjB: MessageOpen},
+		},
+		{
+			name: "repeated replies in each open thread with n of max",
+			effect: func() *Effect {
+				e := baseEffect("slack-handle:alice", a, b)
+				e.Generation, e.Transition, e.RepeatCount, e.MaxRepeats = 5, TransitionRepeated, 2, 3
+				msgs := cloneMsgs(openAB)
+				for _, s := range []Subject{a, b} {
+					msgs[s.ID].Digest = openDigest(t, e, s)
+				}
+				return withRefs(e, dmAlice, msgs)
+			},
+			seeded:      []string{"1.000001", "1.000002"},
+			wantStatus:  effector.StatusApplied,
+			wantReplies: []string{"Reminder 2 of 3: still matching.", "Reminder 2 of 3: still matching."},
+			wantStates:  map[string]string{subjA: MessageOpen, subjB: MessageOpen},
+		},
+		{
+			name: "repeated doesn't reply twice for the same generation",
+			effect: func() *Effect {
+				e := baseEffect("slack-handle:alice", a, b)
+				e.Generation, e.Transition, e.RepeatCount = 5, TransitionRepeated, 2
+				msgs := cloneMsgs(openAB)
+				for _, s := range []Subject{a, b} {
+					msgs[s.ID].Digest = openDigest(t, e, s)
+					msgs[s.ID].ReplyGeneration = 5
+				}
+				return withRefs(e, dmAlice, msgs)
+			},
+			seeded:     []string{"1.000001", "1.000002"},
+			wantStatus: effector.StatusApplied,
+			wantStates: map[string]string{subjA: MessageOpen, subjB: MessageOpen},
+		},
+		{
+			name: "finished replies the last repeat, no more reminders, in each open thread",
+			effect: func() *Effect {
+				e := baseEffect("slack-handle:alice", a, b)
+				e.Generation, e.Transition, e.State, e.RepeatCount = 5, TransitionFinished, StateFinished, 3
+				e.Action.MaxRepeats = 3
+				msgs := map[string]*MessageRef{subjA: {TS: "1.000001", State: MessageOpen}, subjB: {TS: "1.000002", State: MessageOpen}}
+				return withRefs(e, dmAlice, msgs)
+			},
+			seeded:      []string{"1.000001", "1.000002"},
+			wantStatus:  effector.StatusApplied,
+			wantUpdates: 2,
+			wantReplies: []string{
+				"Reminder 3 of 3. No more reminders.",
+				"Reminder 3 of 3. No more reminders.",
+			},
+			wantStates: map[string]string{subjA: MessageOpen, subjB: MessageOpen},
+		},
+		{
+			name:  "cleared resolves every open message and replies",
+			clear: true,
+			effect: func() *Effect {
+				e := baseEffect("slack-handle:alice")
+				e.Generation, e.Transition, e.State = 5, TransitionCleared, StateInactive
+				e.Trigger.Changes = Changes{Left: []string{subjA, subjB}}
+				return withRefs(e, dmAlice, cloneMsgs(openAB))
+			},
+			seeded:      []string{"1.000001", "1.000002"},
+			wantStatus:  effector.StatusApplied,
+			wantUpdates: 2,
+			wantReplies: []string{"No longer matching.", "No longer matching."},
+			wantStates:  map[string]string{subjA: MessageResolved, subjB: MessageResolved},
+			wantUpdated: "No longer matching",
+		},
+		{
+			name:  "disabled says why",
+			clear: true,
+			effect: func() *Effect {
+				e := baseEffect("slack-handle:alice")
+				e.Generation, e.Transition, e.State = 5, TransitionDisabled, StateInactive
+				return withRefs(e, dmAlice, cloneMsgs(openAB))
+			},
+			seeded:      []string{"1.000001", "1.000002"},
+			wantStatus:  effector.StatusApplied,
+			wantUpdates: 2,
+			wantReplies: []string{"No longer matching.", "No longer matching."},
+			wantStates:  map[string]string{subjA: MessageResolved, subjB: MessageResolved},
+			wantUpdated: "the rule was disabled",
+		},
+		{
+			name:  "removed says why",
+			clear: true,
+			effect: func() *Effect {
+				e := baseEffect("slack-handle:alice")
+				e.Generation, e.Transition, e.State = 5, TransitionRemoved, StateInactive
+				return withRefs(e, dmAlice, map[string]*MessageRef{subjA: {TS: "1.000001", State: MessageOpen, Title: a.Title}})
+			},
+			seeded:      []string{"1.000001"},
+			wantStatus:  effector.StatusApplied,
+			wantUpdates: 1,
+			wantReplies: []string{"No longer matching."},
+			wantStates:  map[string]string{subjA: MessageResolved},
+			wantUpdated: "the rule action was removed",
+		},
+		{
+			name:  "clear of a deleted message only marks it resolved",
+			clear: true,
+			effect: func() *Effect {
+				e := baseEffect("slack-handle:alice")
+				e.Generation, e.Transition, e.State = 5, TransitionCleared, StateInactive
+				return withRefs(e, dmAlice, map[string]*MessageRef{subjA: {TS: "1.000001", State: MessageOpen}})
+			},
+			wantStatus: effector.StatusApplied,
+			wantStates: map[string]string{subjA: MessageResolved},
+		},
+		{
+			name: "occurred posts one message for the event",
+			effect: func() *Effect {
+				e := baseEffect("slack-channel:#platform-alerts", a)
+				e.Transition, e.State = TransitionOccurred, StateOccurred
+				e.Rule.Kind = "event"
+				e.Trigger.Event = &Event{Type: "risk.accepted", OccurredAt: "2026-11-30T09:00:00Z"}
+				return e
+			},
+			wantStatus: effector.StatusApplied,
+			wantPosts:  1,
+			wantStates: map[string]string{eventKey: MessagePosted},
+		},
+		{
+			name: "occurred doesn't post twice",
+			effect: func() *Effect {
+				e := baseEffect("slack-channel:#platform-alerts", a)
+				e.Generation, e.Transition, e.State = 5, TransitionOccurred, StateOccurred
+				return withRefs(e, "C0PLATFORM1", map[string]*MessageRef{eventKey: {TS: "1.000009", State: MessagePosted}})
+			},
+			wantStatus: effector.StatusApplied,
+			wantStates: map[string]string{eventKey: MessagePosted},
+		},
+		{
+			name:        "unknown channel ID fails with Slack's error",
+			effect:      func() *Effect { return baseEffect("slack-channel:C0UNKNOWN99", a) },
+			wantStatus:  effector.StatusFailed,
+			wantMessage: "Slack channel C0UNKNOWN99 not found (channel_not_found)",
+			wantStates:  map[string]string{},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newFakeSlack(t)
+			p := newPlugin(t, f)
+			eff := tt.effect()
+			conv := dmAlice
+			if eff.Applied != nil {
+				conv = decodeRefs(eff.Applied.Refs).Conversation
+			}
+			for _, ts := range tt.seeded {
+				f.seed(conv, ts)
+			}
+			req := request(t, eff, nil)
+			var res *proto.Result
+			var err error
+			if tt.clear {
+				res, err = p.Clear(ctx(t), req)
+			} else {
+				res, err = p.Apply(ctx(t), req)
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tt.wantStatus, res.GetStatus(), res.GetMessage())
+			if tt.wantMessage != "" {
+				assert.Contains(t, res.GetMessage(), tt.wantMessage)
+			}
+			assert.Len(t, f.topLevelPosts(), tt.wantPosts, "posts")
+			assert.Len(t, f.allUpdates(), tt.wantUpdates, "updates")
+			assert.Equal(t, tt.wantReplies, texts(f.replies()), "thread replies")
+			if tt.wantUpdated != "" {
+				for _, u := range f.allUpdates() {
+					assert.Contains(t, u.Text+u.Blocks, tt.wantUpdated)
+				}
+			}
+			refs := resultRefs(t, res)
+			assert.Equal(t, tt.wantStates, states(refs))
+			if res.GetStatus() == effector.StatusApplied {
+				// One permalink per message.
+				assert.Len(t, res.GetLinks(), len(refs.Messages))
+				for _, l := range res.GetLinks() {
+					assert.Equal(t, "message", l.GetRel())
+					assert.True(t, strings.HasPrefix(l.GetHref(), "https://"))
+				}
+			}
+		})
+	}
+}
+
+// on_clear none leaves the messages; revert resolves them like resolve.
+func TestClearHonoursOnClear(t *testing.T) {
+	for _, tc := range []struct {
+		onClear     string
+		wantUpdates int
+		wantState   string
+	}{
+		{OnClearNone, 0, MessageOpen},
+		{OnClearRevert, 1, MessageResolved},
+		{OnClearResolve, 1, MessageResolved},
+		{"", 1, MessageResolved},
+	} {
+		t.Run(tc.onClear, func(t *testing.T) {
+			f := newFakeSlack(t)
+			p := newPlugin(t, f)
+			e := baseEffect("slack-handle:alice")
+			e.Generation, e.Transition, e.State = 5, TransitionCleared, StateInactive
+			e = withRefs(e, dmAlice, map[string]*MessageRef{subjA: {TS: "1.000001", State: MessageOpen}})
+			f.seed(dmAlice, "1.000001")
+			req := request(t, e, nil)
+			req.OnClear = tc.onClear
+			res, err := p.Clear(ctx(t), req)
+			require.NoError(t, err)
+			assert.Equal(t, effector.StatusApplied, res.GetStatus(), res.GetMessage())
+			assert.Len(t, f.allUpdates(), tc.wantUpdates)
+			assert.Equal(t, map[string]string{subjA: tc.wantState}, states(resultRefs(t, res)))
+			assert.False(t, p.refs.has(e.ID), "a cleared effect is forgotten")
+		})
+	}
+}
 
 func TestConfigure(t *testing.T) {
 	f := newFakeSlack(t)
@@ -133,15 +518,8 @@ func TestDescribe(t *testing.T) {
 	assert.Equal(t, paramsSchema, c.GetParamsSchema())
 }
 
-func TestNotImplementedYet(t *testing.T) {
-	p := New()
-	res, err := p.Apply(context.Background(), &proto.EffectRequest{})
-	require.NoError(t, err)
-	assert.Equal(t, effector.StatusFailed, res.GetStatus())
-	res, err = p.Clear(context.Background(), &proto.EffectRequest{})
-	require.NoError(t, err)
-	assert.Equal(t, effector.StatusFailed, res.GetStatus())
-	resp, err := p.Reconcile(context.Background(), &proto.ReconcileRequest{})
+func TestReconcileNotImplementedYet(t *testing.T) {
+	resp, err := New().Reconcile(context.Background(), &proto.ReconcileRequest{})
 	require.NoError(t, err)
 	assert.Empty(t, resp.GetOutcomes())
 }
