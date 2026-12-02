@@ -1,0 +1,10 @@
+lisa-design:
+- One Slack message per subject per effect; never a second message for a subject that has an open one. The conversation stored in refs wins over re-resolving the target, so edits go where the messages are.
+- updated also resolves open messages of subjects that are no longer listed even when changes.left doesn't name them (a lost earlier generation's departure is caught up).
+- Edits only happen when the rendered digest changed, except on activated/redelivered (force), which re-render everything (a params change redelivers).
+- Repeat/finished replies are recorded per message by generation (reply-generation), so a retried generation never replies twice.
+- on_clear none leaves messages as they are; resolve, revert and an empty value resolve them (for notify, revert means resolve).
+- A run stops calling Slack after a rate limit it can't wait out, a target error, a deadline, or a conversation-level error (channel_not_found, not_in_channel, is_archived, auth/scope errors), and reports failed with every distinct error.
+- A cleared effect that cleared without errors is forgotten by the in-memory store; a later activation starts from the API's applied refs.
+- Permalinks: kept in refs once fetched; after a restart, taken from the API's applied links by title before calling chat.getPermalink; failures only drop the link.
+- Reconcile is still a no-op here; it lands with the next PR (with re-posting when the stored conversation is gone).
