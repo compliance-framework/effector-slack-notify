@@ -45,6 +45,12 @@ no exceptions, and a `params_schema` (see [rule parameters](#rule-parameters)).
 | `slack-email` | an email | `users.lookupByEmail`, then a DM |
 | `slack-handle` | a Slack username | `name`, then `profile.display_name`, from a cached `users.list`, then a DM. No match or several → `failed` |
 
+The channel and user caches are separate and live for `directory_ttl`; a name that misses a
+cache loaded earlier reloads it once. One load of each runs at a time, shared by the calls
+that need it, for up to 10 minutes: a call waits for it only until its own deadline, and in a
+large workspace whose `users.list` outlasts one call, the load carries on and fills the cache
+for the next.
+
 ## Configuration
 
 Plugin config:
@@ -52,14 +58,14 @@ Plugin config:
 | Key | Required | Meaning |
 | --- | --- | --- |
 | `bot_token` | yes | Bot token (`xoxb-…`), usually `${env:SLACK_BOT_TOKEN}` |
-| `api_url` | no | Slack API base URL, for tests |
+| `api_url` | no | Slack API base URL, for tests: `https`, or `http` for localhost only (the bot token is sent with every call); no credentials, query or fragment |
 | `directory_ttl` | no (`15m`) | How long the channel and user caches live |
 
 Action config (operator-only, never visible to rules):
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `mention` | — | User groups to mention in channel posts: handles (linked by Slack), `S…` IDs, or `here`/`channel` |
+| `mention` | — | Who to mention in channel posts: user group IDs (`S…`), or `here`, `channel`, `everyone`. Handles such as `@platform-oncall` are rejected: use the group's ID |
 
 `template` and `title` moved to the rule parameters (`layout` and `on.activated.title`): an
 action config that still sets them is rejected, pointing at `params.defaults.layout` /
@@ -127,6 +133,13 @@ nested), and `printf` widths and precisions are literal and limited to 3 digits 
 links fit Slack's 3000-character section limit. A template that doesn't parse or fails
 to render fails the call (`failed` with the error); nothing is posted for it.
 
+**Mentions.** Messages are posted without `link_names` and every mrkdwn text is `verbatim`,
+so Slack doesn't turn text into mentions or links: an `@channel`, `@here` or group handle in a
+subject's title, labels or status (evidence data) stays plain text, as do bare URLs and
+`#channel` names a template writes (use `<url|text>` for a link). The only mentions are the
+action's `mention` list, rendered as `<!subteam^S…>`, `<!here>`, `<!channel>` or
+`<!everyone>`.
+
 ### Agent config example
 
 ```yaml
@@ -163,7 +176,7 @@ plugins:
           include: ["slack-channel:#ccf-*"]
         on_clear: resolve
         config:                  # operator-only
-          mention: [platform-oncall]
+          mention: [S0123ABCDE]  # the platform-oncall user group's ID
         params:
           defaults:              # override the schema's defaults
             layout: short
@@ -217,11 +230,15 @@ and reports only effects it changed. A message deleted in Slack is noticed on it
 limits are waited out when `Retry-After` fits the call's deadline; otherwise the call fails with
 the wait and the agent retries.
 
-When Slack answers `channel_not_found` for the conversation stored in refs (the channel was
-deleted, or the refs come from another workspace), the call drops that conversation and its
-messages, resolves the target again and posts afresh: listed subjects get new messages (a
-reminder then goes into the new threads), and a clear has nothing left to resolve. This happens
-once per call and only for a stored conversation; a target that resolves to a conversation Slack
-doesn't know fails with `channel_not_found` and what to check. Slack also answers
-`channel_not_found` for a private channel the bot was removed from, so re-inviting the bot later
-doesn't bring the old messages back under tracking.
+When Slack answers `channel_not_found` for the conversation stored in refs, the call resolves
+the target again. Slack answers it when the channel was deleted (or the refs come from another
+workspace), but also for a private channel the bot was removed from, so the refs are dropped
+only when the target now resolves to a different conversation (a channel deleted and created
+again, a DM in another workspace): the call then posts afresh there, listed subjects get new
+messages (a reminder goes into the new threads), and a clear has nothing left to resolve. When
+the target resolves to the same conversation, or can't be resolved (a `#name` the bot can no
+longer list), the refs are kept and the call fails with `channel_not_found` and what to check;
+once the bot is invited back, the next call edits the same messages. This happens once per call
+and only for a stored conversation. A `#name` is resolved through the channel cache, so a
+channel deleted and created again under the same name is noticed once the cache expires
+(`directory_ttl`).
