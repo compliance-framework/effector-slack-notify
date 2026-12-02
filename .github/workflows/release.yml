@@ -1,0 +1,19 @@
+# Publishes the effector (goreleaser archives + gooci upload) when a release is published.
+# No protocol-version input: the agent runs an effector by its `type: effector`, not by the
+# plugin protocol annotation, so the shared workflow's default annotation is left as is.
+name: release
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    uses: compliance-framework/workflows/.github/workflows/release-go-plugin.yml@dc7434879fbd0db1d1df9f590ed8bc13789bd320 # v1.9.2
+    permissions:
+      contents: write # goreleaser attaches the archives to the release
+      packages: write
+    secrets: inherit
