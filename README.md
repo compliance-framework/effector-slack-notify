@@ -17,7 +17,7 @@ It runs under an agent in effector mode (`plugins.<name>.type: effector`).
 ```sh
 make build   # dist/plugin
 make test    # unit tests against a fake Slack (slacktest), with -race
-make lint    # go vet and golangci-lint (.golangci.yml: the compliance-framework shared config)
+make lint    # go vet and golangci-lint (CI lints with the compliance-framework shared config)
 ```
 
 Until the effectors release candidates exist, `go.mod` replaces the agent and api modules with
@@ -26,9 +26,12 @@ to this repository to build.
 
 ## Release
 
-Pushing a tag `vX.Y.Z` (or `vX.Y.Z-rcN`) runs goreleaser (linux and darwin archives with the
-binary `plugin`) and uploads `dist/` to `ghcr.io/compliance-framework/effector-slack-notify:<tag>`
-with `gooci`; final releases also move `:latest`. An agent loads it as an OCI `source`.
+Releases go through release-please: merging its release PR tags `vX.Y.Z` and publishes the
+GitHub release, then the shared release workflow runs goreleaser (linux and darwin archives with
+the binary `plugin`) and uploads `dist/` to `ghcr.io/compliance-framework/effector-slack-notify:vX.Y.Z`
+with `gooci`; a final release also moves `:latest`. Release candidates (`vX.Y.Z-rcN`, from the
+`cut-prerelease` workflow) never move `:latest`, and a PR labelled `preview` publishes
+`:pr-<number>`. An agent loads it as an OCI `source`.
 
 ## Manifest
 
