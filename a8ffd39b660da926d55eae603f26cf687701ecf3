@@ -1,0 +1,6 @@
+lisa-design:
+- Ported from the PoC (effectors-poc/effector-slack-notify, effectors-phase1), not redesigned; the module path is github.com/compliance-framework/effector-slack-notify.
+- go.mod replaces github.com/compliance-framework/agent => ../agent and .../api => ../api (agent effectors stack top, api stack #604 top) on purpose (user, 2026-12-01: build everything before releasing). CI fails on module resolution until the rcs; the final PR swaps them for agent v0.10.0-rc1 / api v0.23.0-rc1.
+- CI/release copied from plugin-template (push -> test, tag -> goreleaser + gooci), adapted: actions pinned to the shared workflows' SHAs, gooci pinned, no org.ccf.plugin.protocol.version annotation (the agent ignores it for type: effector), rc tags don't move :latest.
+- Apply/Clear fail and Reconcile is a no-op in this PR: the stack fills them in; nothing is released before the stack top.
+- .golangci.yml is a copy of the compliance-framework/workflows shared base config.
