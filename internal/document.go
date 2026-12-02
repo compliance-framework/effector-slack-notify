@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strings"
 )
 
 // Transitions of an effect (wire-interface.md, "The effect document").
@@ -159,30 +158,6 @@ func (e *Effect) maxRepeats() int {
 		return e.Action.MaxRepeats
 	}
 	return e.MaxRepeats
-}
-
-// appliedPermalinks maps the title of each message link the API sent back (applied.links,
-// rel message, without the " (resolved)" suffix) to its href, for titles that appear once.
-func (e *Effect) appliedPermalinks() map[string]string {
-	out := map[string]string{}
-	if e.Applied == nil {
-		return out
-	}
-	seen := map[string]int{}
-	for _, l := range e.Applied.Links {
-		if l.Rel != "message" {
-			continue
-		}
-		title := strings.TrimSuffix(l.Title, " (resolved)")
-		seen[title]++
-		out[title] = l.Href
-	}
-	for title, n := range seen {
-		if n > 1 {
-			delete(out, title)
-		}
-	}
-	return out
 }
 
 // subject returns the listed subject with id, if any.

@@ -43,22 +43,6 @@ func TestMaxRepeats(t *testing.T) {
 	assert.Equal(t, 7, e.maxRepeats(), "top-level fallback")
 }
 
-func TestAppliedPermalinks(t *testing.T) {
-	e := baseEffect("slack-handle:alice")
-	assert.Empty(t, e.appliedPermalinks(), "nothing applied yet")
-	e.Applied = &Applied{Links: []AppliedLink{
-		{Rel: "message", Href: "https://acme.slack.com/a", Title: "A"},
-		{Rel: "message", Href: "https://acme.slack.com/b", Title: "B (resolved)"},
-		{Rel: "message", Href: "https://acme.slack.com/c1", Title: "C"},
-		{Rel: "message", Href: "https://acme.slack.com/c2", Title: "C (resolved)"},
-		{Rel: "evidence", Href: "https://ccf.acme/d", Title: "D"},
-	}}
-	assert.Equal(t, map[string]string{
-		"A": "https://acme.slack.com/a",
-		"B": "https://acme.slack.com/b",
-	}, e.appliedPermalinks(), "message links only, by title without (resolved); ambiguous titles dropped")
-}
-
 func TestSubjectLookupAndTitle(t *testing.T) {
 	a := subject(subjA, "A", nil)
 	e := baseEffect("slack-handle:alice", a)
