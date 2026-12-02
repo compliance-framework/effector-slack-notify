@@ -5,7 +5,6 @@ package internal
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"sync"
 
@@ -29,6 +28,7 @@ type Plugin struct {
 	mu     sync.RWMutex
 	cfg    *PluginConfig
 	client *slack.Client
+	dir    *directory
 	helper effector.Helper
 }
 
@@ -73,12 +73,9 @@ func (p *Plugin) Configure(ctx context.Context, req *proto.ConfigureRequest, hel
 	}
 	client := slack.New(cfg.BotToken, slack.OptionAPIURL(cfg.APIURL))
 	if _, err := client.AuthTestContext(ctx); err != nil {
-		var se slack.SlackErrorResponse
-		if errors.As(err, &se) {
-			switch se.Err {
-			case "invalid_auth", "not_authed", "token_revoked", "account_inactive", "token_expired":
-				return nil, status.Errorf(codes.InvalidArgument, "bot_token: rejected by Slack (%s)", se.Err)
-			}
+		switch slackErrorCode(err) {
+		case "invalid_auth", "not_authed", "token_revoked", "account_inactive", "token_expired":
+			return nil, status.Errorf(codes.InvalidArgument, "bot_token: rejected by Slack (%s)", slackErrorCode(err))
 		}
 		return nil, status.Errorf(codes.Unavailable, "slack auth.test: %v", err)
 	}
@@ -86,6 +83,7 @@ func (p *Plugin) Configure(ctx context.Context, req *proto.ConfigureRequest, hel
 	defer p.mu.Unlock()
 	p.cfg = cfg
 	p.client = client
+	p.dir = newDirectory(client, cfg.DirectoryTTL)
 	p.helper = helper
 	return &proto.ConfigureResponse{}, nil
 }
