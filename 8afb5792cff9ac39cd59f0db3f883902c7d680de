@@ -1,0 +1,2 @@
+lisa-design:
+- Only go.mod changes: the rcs don't exist yet, so `go mod tidy` can't run and go.sum has no entries for them. Once agent v0.10.0-rc1 and api v0.23.0-rc1 are tagged, run `go mod tidy` on this branch and commit go.sum (that, not this commit, makes CI green).
