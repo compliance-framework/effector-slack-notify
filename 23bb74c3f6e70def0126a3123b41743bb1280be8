@@ -1,0 +1,5 @@
+lisa-design:
+- PoC follow-up 3: channel_not_found on the conversation stored in refs (edit, thread reply, or post) drops refs.conversation and every message, resolves the target again and posts afresh. Once per call (forgot flag) and only for a conversation read from refs (resolvedHere): a target that resolves to an unknown conversation fails as before, so there is no loop.
+- Trade-off: Slack also answers channel_not_found for a private channel the bot was removed from. The plugin then posts afresh in the target's conversation (or fails if it can't); the old messages are no longer tracked. Accepted, as the follow-up asks: failing forever is worse.
+- A repeated/finished reply that finds the conversation gone re-converges (posts every listed subject) and then replies in the new threads, so the reminder still shows; a clear only drops the messages (nothing to resolve).
+- Reconcile never posts a second message for a subject that has one; it reports only effects it changed or that failed.
