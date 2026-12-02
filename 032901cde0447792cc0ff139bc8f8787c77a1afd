@@ -1,0 +1,2 @@
+lisa-addressed:
+- channel_not_found: re-resolve first; forget refs only when the target resolves to a different conversation; else keep refs and fail (032901c).
