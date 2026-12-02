@@ -1,0 +1,5 @@
+lisa-design:
+- Refs keep the LLD contract (conversation; messages.<subject-id>.ts/state) plus bookkeeping (title, url, digest, reply-generation, permalink) so edits, resolves and replies are idempotent and a resolved message renders without its subject.
+- Every report carries the full messages map (an empty one included): the API merges refs key by key at the top level.
+- The in-memory refStore wins over the document's applied refs: a retry of the same generation carries refs from before the failed attempt.
+- Resolved messages are pruned only once applied refs confirm the same ts resolved; the event message (_event) is never pruned, so an occurred effect never posts twice.
