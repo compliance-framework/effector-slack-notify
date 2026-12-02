@@ -1,0 +1,2 @@
+lisa-addressed:
+- mrkdwn objects verbatim=true; mentionLine renders only <!subteam^S…> and <!here>/<!channel>/<!everyone> (6849aff).
