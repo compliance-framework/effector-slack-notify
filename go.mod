@@ -16,6 +16,7 @@ replace github.com/compliance-framework/api => ../api
 require (
 	github.com/compliance-framework/agent v0.0.0
 	github.com/compliance-framework/api v0.22.5
+	github.com/hashicorp/go-plugin v1.8.0
 	github.com/slack-go/slack v0.36.0
 	github.com/stretchr/testify v1.12.1
 	google.golang.org/grpc v1.85.0
@@ -36,7 +37,6 @@ require (
 	github.com/google/uuid v1.6.0 // indirect
 	github.com/gorilla/websocket v1.5.4-0.20250319132907-e064f32e3674 // indirect
 	github.com/hashicorp/go-hclog v1.6.3 // indirect
-	github.com/hashicorp/go-plugin v1.8.0 // indirect
 	github.com/hashicorp/yamux v0.1.2 // indirect
 	github.com/lestrrat-go/blackmagic v1.0.4 // indirect
 	github.com/lestrrat-go/dsig v1.4.0 // indirect

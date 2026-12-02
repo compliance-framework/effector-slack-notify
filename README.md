@@ -1,6 +1,224 @@
 # effector-slack-notify
 
-A Compliance Framework effector plugin that notifies Slack when a rule matches: it posts to a
-channel or DMs a person, keeps one message per evidence stream, and edits or resolves those
-messages as streams start and stop matching. It runs under the CCF agent in effector mode;
-build, configuration and an agent config example will follow as the plugin lands.
+A CCF **effector plugin** that notifies Slack when a rule matches evidence: it posts to a
+channel or DMs a person, keeps **one message per evidence stream** (subject) per effect, and
+edits, threads and resolves each message as its stream changes. What the messages say is up
+to the rule, through [rule parameters](#rule-parameters).
+
+It implements the agent's `effector` contract (`github.com/compliance-framework/agent/effector`)
+as specified in the API's
+[`docs/effectors/lld/effector-slack-notify.md`](https://github.com/compliance-framework/api/blob/main/docs/effectors/lld/effector-slack-notify.md),
+with the rule parameters from
+[`docs/effectors/action-parameters.md`](https://github.com/compliance-framework/api/blob/main/docs/effectors/action-parameters.md).
+It runs under an agent in effector mode (`plugins.<name>.type: effector`).
+
+## Build
+
+```sh
+make build   # dist/plugin
+make test    # unit tests against a fake Slack (slacktest), with -race
+make lint    # go vet and golangci-lint (.golangci.yml: the compliance-framework shared config)
+```
+
+Until the effectors release candidates exist, `go.mod` replaces the agent and api modules with
+sibling checkouts (`../agent` and `../api`, each at its effectors stack top), so clone both next
+to this repository to build.
+
+## Release
+
+Pushing a tag `vX.Y.Z` (or `vX.Y.Z-rcN`) runs goreleaser (linux and darwin archives with the
+binary `plugin`) and uploads `dist/` to `ghcr.io/compliance-framework/effector-slack-notify:<tag>`
+with `gooci`; final releases also move `:latest`. An agent loads it as an OCI `source`.
+
+## Manifest
+
+One capability: effect `notify`, rule kinds `state` and `event`, `default_on_clear: resolve`,
+no exceptions, and a `params_schema` (see [rule parameters](#rule-parameters)).
+
+| Scheme | Value | Resolves to |
+| --- | --- | --- |
+| `slack-channel` | `#name` or a `C…` ID | The channel; names through a cached `conversations.list` |
+| `slack-user` | `U…`/`W…` member ID | A DM (`conversations.open`) |
+| `slack-email` | an email | `users.lookupByEmail`, then a DM |
+| `slack-handle` | a Slack username | `name`, then `profile.display_name`, from a cached `users.list`, then a DM. No match or several → `failed` |
+
+## Configuration
+
+Plugin config:
+
+| Key | Required | Meaning |
+| --- | --- | --- |
+| `bot_token` | yes | Bot token (`xoxb-…`), usually `${env:SLACK_BOT_TOKEN}` |
+| `api_url` | no | Slack API base URL, for tests |
+| `directory_ttl` | no (`15m`) | How long the channel and user caches live |
+
+Action config (operator-only, never visible to rules):
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `mention` | — | User groups to mention in channel posts: handles (linked by Slack), `S…` IDs, or `here`/`channel` |
+
+`template` and `title` moved to the rule parameters (`layout` and `on.activated.title`): an
+action config that still sets them is rejected, pointing at `params.defaults.layout` /
+`params.defaults.on.activated.title`.
+
+Bot scopes:
+
+| Scope | For |
+| --- | --- |
+| `chat:write` | Posting, editing and replying |
+| `chat:write.public` | Posting to public channels the bot hasn't joined |
+| `channels:read`, `groups:read` | Resolving `#name` channel targets (public, private) through `conversations.list` |
+| `im:write` | Opening DMs (`conversations.open`) for `slack-user`, `slack-email` and `slack-handle` |
+| `users:read` | `slack-handle` targets (`users.list`) |
+| `users:read.email` | `slack-email` targets (`users.lookupByEmail`) |
+
+A private channel needs the bot invited.
+
+### Rule parameters
+
+The `notify` capability declares this `params_schema`. A rule action sets any of them; the
+operator sets defaults and locks per action (`params.defaults`, `params.locked`); the agent
+merges schema defaults < operator defaults < rule params, applies the locks, and sends the
+result. Keys missing from a request (an older agent) take the defaults below.
+
+| Path | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `layout` | `short`, `detailed` | `detailed` | One line per subject, or status, labels and links. Applies to every message |
+| `show_labels` | boolean | `true` | List the subject's labels (detailed layout) |
+| `on.activated.style` | `neutral`, `good`, `bad`, `warning` | `neutral` | The message's marker: ⚪, 🟢, 🔴, 🟡 |
+| `on.activated.title` | template | `{{.Rule}}` | Message title |
+| `on.activated.text` | template | `{{.Subject.Title}}` | The message for each subject that enters, while it matches |
+| `on.repeated.reply` | boolean | `true` | Reply in each open message's thread on a repeat |
+| `on.repeated.text` | template, depends on `reply` | `Reminder {{.RepeatCount}}{{if .MaxRepeats}} of {{.MaxRepeats}}{{end}}: still matching.` | The reply |
+| `on.finished.reply` | boolean | `true` | Reply on the last repeat |
+| `on.finished.text` | template, depends on `reply` | `Reminder {{.RepeatCount}} of {{.MaxRepeats}}. No more reminders.` | The reply |
+| `on.cleared.resolve` | boolean | `true` | Edit a subject's message to resolved when it leaves (strikes the text, adds ✅) |
+| `on.cleared.reply` | boolean | `true` | Also reply in its thread |
+| `on.cleared.text` | template, depends on `reply` | `No longer matching.` | The reply |
+| `on.occurred.text` | template | `{{.Rule}}: {{.Subject.Title}}` | Event rules: the one message |
+
+Each `on.<transition>` object holds everything done on that transition, including the
+message posted when the rule fires (`on.activated`); `layout` and `show_labels` apply to every
+message. There's no switch to stop posting: a message per entering subject is what this action
+does, and replies need it as their thread. The schema orders fields with `x-ccf-order`
+(`layout`, `show_labels`, `on`; `activated`, `repeated`, `finished`, `cleared`, `occurred`;
+`style`, `title`, `text`; switches before their text) and marks each reply `text` with
+`x-ccf-depends-on: reply`, so the rule builder shows it only while the reply is on. The rule
+builder shows each transition as its own panel: "When it fires", "On each reminder", "On the
+last reminder", "When it clears", "When an event happens".
+
+The default wording is neutral ("matching since", no 🔴): a match isn't necessarily bad, so
+the rule says so with `on.activated.style` and the text.
+
+**Templates** are Go `text/template` over `.Rule`, `.Transition`, `.RepeatCount`,
+`.MaxRepeats` (0 when unset), `.Subject.Title`, `.Subject.Status`, `.Subject.URL`,
+`.Subject.Labels` (e.g. `{{index .Subject.Labels "owner"}}`), `.Subject.MatchedSince` and
+`.Target`, with `missingkey=zero` and the extra functions `upper`, `lower`, `trim`,
+`join SEP LIST` and `default DEF VALUE`. Values are escaped for Slack mrkdwn (the title, a
+plain-text header, isn't), so a template can still write links such as
+`<{{.Subject.URL}}|details>`. Output is cut at 3000 characters. To keep rendering bounded,
+`define`/`block`/`template` are refused, `range` only works over `.Subject.Labels` (not
+nested), and `printf` widths and precisions are literal and limited to 3 digits (no `*`, no
+`[n]` argument indexes). A message's text is cut further when needed so mentions, status and
+links fit Slack's 3000-character section limit. A template that doesn't parse or fails
+to render fails the call (`failed` with the error); nothing is posted for it.
+
+### Agent config example
+
+```yaml
+daemon: true
+api:
+  url: http://localhost:8080
+effector:
+  listen: 0.0.0.0:8443
+  public_url: https://agent-notify.example.test
+
+plugins:
+  slack:
+    type: effector
+    source: ghcr.io/compliance-framework/effector-slack-notify:v0.1.0   # or a local build: /path/to/dist/plugin
+    config:
+      bot_token: ${env:SLACK_BOT_TOKEN}
+      directory_ttl: 15m
+    actions:
+      notify-owner:
+        description: DM the evidence owner (its "owner" label is their Slack handle)
+        effect: notify
+        targets:
+          include: ["slack-handle:*"]
+        params:
+          defaults:
+            on:
+              activated:
+                style: bad
+                text: "{{.Subject.Title}} is failing"
+      notify-channel:
+        description: Short alerts to CCF channels
+        effect: notify
+        targets:
+          include: ["slack-channel:#ccf-*"]
+        on_clear: resolve
+        config:                  # operator-only
+          mention: [platform-oncall]
+        params:
+          defaults:              # override the schema's defaults
+            layout: short
+            on:
+              activated:
+                title: Evidence alert
+          locked: [layout]       # rules can't change these; "*" locks every parameter
+```
+
+A rule action using `notify-owner` builds the target from the evidence's labels:
+`target: { expr: '"slack-handle:" + subject.labels["owner"]' }`, with the rule guarded by
+`"owner" in subject.labels`.
+
+## Behaviour
+
+Refs (stored by the API with the effect, merged key by key):
+
+```json
+{
+  "conversation": "D0123ABCD",
+  "messages": {
+    "<subject-id>": { "ts": "1764500000.000100", "state": "open", "title": "…", "url": "…", "digest": "…", "reply-generation": 7 }
+  }
+}
+```
+
+`ts` and `state` are the contract; `title`, `url` (to render a resolved message after the subject
+is gone), `digest` (edit only changed messages) and `reply-generation` (one thread reply per
+generation) are bookkeeping.
+
+| Transition | Does |
+| --- | --- |
+| `activated`, `redelivered` | Resolve the target (DM for people); post for subjects without an open message (worded per `on.activated`), edit the others, resolve open messages of subjects no longer listed |
+| `updated` | `changes.left` and open messages of subjects no longer listed: per `on.cleared`, edit to resolved and reply `on.cleared.text` in the thread. `changes.entered`: post. Others: edit if their content changed |
+| `repeated` | If `on.repeated.reply`: thread reply `on.repeated.text` on each open message |
+| `finished` | The last repeat (the API delivers it as `finished`): if `on.finished.reply`, one thread reply `on.finished.text` on each open message (`repeat-count` of `action.max-repeats`; a missing one is filled from the other) |
+| `cleared`, `disabled`, `removed` | Follow the request's `on_clear`: `resolve` (default) and `revert` resolve every open message per `on.cleared` (`disabled`/`removed` say why on the message); `none` leaves them as they are |
+| `occurred` | Post one message for the event: `on.occurred.text`, with the first subject as `.Subject` |
+
+`redelivered` (also sent when a rule's params change) re-renders and edits every open
+message, so new wording, style or layout shows. With both `on.cleared.resolve` and
+`on.cleared.reply` off, a leaving subject's message is left as it is and no longer tracked.
+
+Every call returns `applied`, or `failed` with Slack's error (and what to fix), plus the full
+refs and a `message` link (permalink) per message; permalinks are kept in refs (`permalink`), so
+they're fetched once per message. Resolved messages are dropped from refs once the API's
+applied refs confirm the resolve, and a cleared effect is forgotten. `Reconcile` edits only
+messages whose rendered content changed (re-posting one whose edit finds it deleted,
+`message_not_found`), resolves messages of subjects no longer listed or of inactive effects,
+and reports only effects it changed. A message deleted in Slack is noticed on its next edit. Rate
+limits are waited out when `Retry-After` fits the call's deadline; otherwise the call fails with
+the wait and the agent retries.
+
+When Slack answers `channel_not_found` for the conversation stored in refs (the channel was
+deleted, or the refs come from another workspace), the call drops that conversation and its
+messages, resolves the target again and posts afresh: listed subjects get new messages (a
+reminder then goes into the new threads), and a clear has nothing left to resolve. This happens
+once per call and only for a stored conversation; a target that resolves to a conversation Slack
+doesn't know fails with `channel_not_found` and what to check. Slack also answers
+`channel_not_found` for a private channel the bot was removed from, so re-inviting the bot later
+doesn't bring the old messages back under tracking.
