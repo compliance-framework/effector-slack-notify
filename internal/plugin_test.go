@@ -76,12 +76,13 @@ func TestValidateAction(t *testing.T) {
 		want   []string
 	}{
 		{"defaults", "notify", nil, nil},
-		{"mentions", "notify", map[string]any{"mention": []any{"@oncall", "S0ABCDEF1"}}, nil},
+		{"mentions", "notify", map[string]any{"mention": []any{"@here", "S0ABCDEF1"}}, nil},
 		{"one mention", "notify", map[string]any{"mention": "here"}, nil},
 		{"template moved to params", "notify", map[string]any{"template": "short"}, []string{"template: moved to the rule parameters; set the action's params.defaults.layout (and params.locked to fix it)"}},
 		{"title moved to params", "notify", map[string]any{"title": "Hi"}, []string{"title: moved to the rule parameters; set the action's params.defaults.on.activated.title (and params.locked to fix it)"}},
-		{"bad mention", "notify", map[string]any{"mention": []any{"Not A Handle"}}, []string{`mention: "Not A Handle" is not a user group handle or ID`}},
-		{"mention not a list", "notify", map[string]any{"mention": 3.0}, []string{"mention: must be a list of Slack user group handles"}},
+		{"bad mention", "notify", map[string]any{"mention": []any{"Not A Handle"}}, []string{`mention: "Not A Handle" is not a user group ID (S…) or here, channel, everyone`}},
+		{"group handle", "notify", map[string]any{"mention": []any{"@oncall"}}, []string{`mention: "@oncall" is not a user group ID (S…) or here, channel, everyone`}},
+		{"mention not a list", "notify", map[string]any{"mention": 3.0}, []string{"mention: must be a list of Slack user group IDs (S…) or here, channel, everyone"}},
 		{"unknown key", "notify", map[string]any{"channel": "#x"}, []string{"channel: unknown key"}},
 		{"wrong effect", "block", nil, []string{`effect: "block" is not supported (only "notify")`}},
 	}
@@ -101,9 +102,9 @@ func TestValidateAction(t *testing.T) {
 }
 
 func TestParseActionConfigMentions(t *testing.T) {
-	cfg, errs := ParseActionConfig(map[string]any{"mention": []any{"@oncall", "S0ABCDEF1", "here"}})
+	cfg, errs := ParseActionConfig(map[string]any{"mention": []any{"@channel", "S0ABCDEF1", "here"}})
 	require.Empty(t, errs)
-	assert.Equal(t, []string{"oncall", "S0ABCDEF1", "here"}, cfg.Mention, "a leading @ is dropped")
+	assert.Equal(t, []string{"channel", "S0ABCDEF1", "here"}, cfg.Mention, "a leading @ is dropped")
 }
 
 func TestDescribe(t *testing.T) {

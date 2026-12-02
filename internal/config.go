@@ -29,7 +29,10 @@ type ActionConfig struct {
 	Mention []string
 }
 
-var mentionPattern = regexp.MustCompile(`^(@?[a-z0-9][a-z0-9._-]{0,79}|S[A-Z0-9]{6,})$`)
+// mentionPattern accepts user group IDs (S…) and the special mentions here, channel and
+// everyone. User group handles are not accepted: messages are posted without link_names (so
+// an "@channel" in evidence data stays plain text), and Slack only links a group given by ID.
+var mentionPattern = regexp.MustCompile(`^(S[A-Z0-9]{6,}|@?(here|channel|everyone))$`)
 
 // ParsePluginConfig validates the plugin config and fills in defaults.
 func ParsePluginConfig(raw map[string]any) (*PluginConfig, error) {
@@ -105,12 +108,12 @@ func ParseActionConfig(raw map[string]any) (*ActionConfig, []string) {
 		case "mention":
 			list, ok := toStringList(v)
 			if !ok {
-				errs = append(errs, "mention: must be a list of Slack user group handles")
+				errs = append(errs, "mention: must be a list of Slack user group IDs (S…) or here, channel, everyone")
 				continue
 			}
 			for _, m := range list {
 				if !mentionPattern.MatchString(m) {
-					errs = append(errs, fmt.Sprintf("mention: %q is not a user group handle or ID", m))
+					errs = append(errs, fmt.Sprintf("mention: %q is not a user group ID (S…) or here, channel, everyone", m))
 					continue
 				}
 				cfg.Mention = append(cfg.Mention, strings.TrimPrefix(m, "@"))
@@ -179,6 +182,6 @@ const actionConfigSchema = `{
   "type": "object",
   "additionalProperties": false,
   "properties": {
-    "mention": {"type": "array", "items": {"type": "string"}, "description": "Slack user group handles (or S… IDs) to mention in channel posts"}
+    "mention": {"type": "array", "items": {"type": "string"}, "description": "Slack user group IDs (S…), or here, channel, everyone, to mention in channel posts"}
   }
 }`
