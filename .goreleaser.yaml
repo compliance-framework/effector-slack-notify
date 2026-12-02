@@ -29,8 +29,10 @@ archives:
       {{- else }}{{ .Arch }}{{ end }}
       {{- if .Arm }}v{{ .Arm }}{{ end }}
 
+# The shared release workflow requires prerelease: auto, so an rc tag stays a pre-release.
 release:
   prerelease: auto
+  replace_existing_artifacts: true
 
 changelog:
   sort: asc
