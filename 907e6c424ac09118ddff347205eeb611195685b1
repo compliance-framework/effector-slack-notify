@@ -1,0 +1,7 @@
+lisa-design:
+- Parameter names are lowercase snake_case at every depth (PoC follow-up 7: the agent's viper lowercases config keys, so a camelCase name could never get an operator default or be locked). TestParamsSchema walks the schema to enforce it.
+- The schema must pass the api's params.ValidateSchema (the agent refuses the plugin otherwise); TestParamsSchema runs it, and checks params.Defaults equals DefaultParams so the plugin's own defaults never drift from the schema's.
+- Each on.<transition> object holds everything the plugin does on that transition (the action-parameters convention); there's no "post" switch, since a message per entering subject is what the action does and replies need it as their thread.
+- Default wording is neutral (no red marker, "matching"): the plugin can't know whether a match is good or bad.
+- Template sandbox: only pure string funcs; printf refuses computed (*) or indexed ([n]) widths and widths/precisions over 3 digits; no define/block/template; range only over .Subject.Labels, not nested; output capped at 3000 characters. A template that fails parses or renders fails the call (no silent fallback).
+- data(), esc and truncate live in templates.go (template data and mrkdwn escaping); the message renderer in the next PR uses them.
