@@ -352,18 +352,22 @@ func mentionLine(mentions []string) string {
 		switch {
 		case m == "here" || m == "channel" || m == "everyone":
 			parts = append(parts, "<!"+m+">")
-		case strings.HasPrefix(m, "S") && strings.ToUpper(m) == m:
+		case mentionPattern.MatchString(m) && strings.HasPrefix(m, "S"):
 			parts = append(parts, "<!subteam^"+m+">")
-		default:
-			// Linked by Slack (link_names) when a user group has this handle.
-			parts = append(parts, "@"+m)
 		}
+	}
+	if len(parts) == 0 {
+		return ""
 	}
 	return strings.Join(parts, " ") + "\n"
 }
 
+// mrkdwn is a verbatim mrkdwn text object: Slack doesn't auto-link URLs, #channels or
+// @mentions in it, so evidence data like a title "@channel …" stays plain text. Links and
+// mentions are only the explicit <…> markup the renderer writes (operator mentions, links,
+// dates).
 func mrkdwn(s string) *slack.TextBlockObject {
-	return slack.NewTextBlockObject(slack.MarkdownType, s, false, false)
+	return slack.NewTextBlockObject(slack.MarkdownType, s, false, true)
 }
 
 func link(url, text string) string {

@@ -39,7 +39,7 @@ func mustOpen(t *testing.T, rd *renderer, e *Effect, s Subject) message {
 func TestRenderLayouts(t *testing.T) {
 	eff := baseEffect("slack-channel:#platform-alerts")
 	s := subject(subjA, "Branch <protection>", map[string]string{"team": "platform", "_agent": "a1"})
-	mention := []string{"oncall", "here"}
+	mention := []string{"S0ONCALL01", "here"}
 
 	t.Run("detailed, neutral by default", func(t *testing.T) {
 		m := mustOpen(t, testRenderer(t, true, mention, nil), eff, s)
@@ -47,7 +47,7 @@ func TestRenderLayouts(t *testing.T) {
 		assert.Equal(t, slack.MBTHeader, m.Blocks[0].BlockType())
 		text := blocksText(t, m)
 		assert.Contains(t, text, `"text":"Evidence must pass"`)
-		assert.Contains(t, text, "@oncall <!here>")
+		assert.Contains(t, text, "<!subteam^S0ONCALL01> <!here>")
 		assert.Contains(t, text, ":white_circle: Branch &lt;protection&gt;")
 		assert.Contains(t, text, "not-satisfied")
 		assert.Contains(t, text, "*Matching since*")
@@ -77,14 +77,14 @@ func TestRenderLayouts(t *testing.T) {
 	t.Run("resolved falls back to refs when the subject isn't listed", func(t *testing.T) {
 		ref := &MessageRef{TS: "1", State: MessageOpen, Title: "Old stream", URL: "https://ccf.acme/evidence/old"}
 		for _, layout := range []string{LayoutShort, LayoutDetailed} {
-			rd := testRenderer(t, true, []string{"oncall"}, func(p *Params) { p.Layout = layout })
+			rd := testRenderer(t, true, []string{"S0ONCALL01"}, func(p *Params) { p.Layout = layout })
 			m, err := rd.resolved(eff, "old", ref, "the rule was disabled")
 			require.NoError(t, err)
 			text := blocksText(t, m)
 			assert.Contains(t, text, ":white_check_mark:")
 			assert.Contains(t, text, "~Old stream~", "the text is struck through")
 			assert.Contains(t, text, "No longer matching: the rule was disabled")
-			assert.NotContains(t, text, "@oncall", "resolved messages don't mention")
+			assert.NotContains(t, text, "subteam", "resolved messages don't mention")
 			assert.Equal(t, "Evidence must pass: Old stream is no longer matching", m.Text)
 		}
 	})
@@ -104,7 +104,7 @@ func TestRenderLayouts(t *testing.T) {
 		text := blocksText(t, m)
 		assert.Contains(t, text, ":white_circle: Evidence must pass: Branch &lt;protection&gt;")
 		assert.Contains(t, text, "risk.accepted")
-		assert.Contains(t, text, "@oncall")
+		assert.Contains(t, text, "<!subteam^S0ONCALL01>")
 		m, err = testRenderer(t, false, nil, func(p *Params) { p.On.Occurred.Text = "Risk {{.Subject.Title}} accepted" }).event(e)
 		require.NoError(t, err)
 		assert.Equal(t, "Risk Branch &lt;protection&gt; accepted", m.Text)
@@ -151,7 +151,7 @@ func TestRenderFitsSlackLimits(t *testing.T) {
 	s := eff.Trigger.Subjects[0]
 	ref := &MessageRef{TS: "1", State: MessageOpen, Title: "A", URL: s.URL}
 	for _, layout := range []string{LayoutShort, LayoutDetailed} {
-		rd := testRenderer(t, true, []string{"oncall", "here"}, func(p *Params) {
+		rd := testRenderer(t, true, []string{"S0ONCALL01", "here"}, func(p *Params) {
 			p.Layout, p.On.Activated.Title, p.On.Activated.Text, p.On.Occurred.Text = layout, long, long+"\n"+long, long
 		})
 		open := mustOpen(t, rd, eff, s)
@@ -183,6 +183,39 @@ func TestFallbackIsEscaped(t *testing.T) {
 	r, err := rd.resolved(eff, "gone", ref, "")
 	require.NoError(t, err)
 	assert.NotContains(t, r.Text, "<!")
+}
+
+// TestDataMentionsStayPlainText: "@channel", "@here" or a group handle in evidence data is
+// plain text. Messages are posted without link_names and every mrkdwn object is verbatim,
+// so Slack links only the explicit <!…> markup of the operator's mentions.
+func TestDataMentionsStayPlainText(t *testing.T) {
+	eff := baseEffect("slack-channel:#a", subject(subjA, "@channel deploy @here", map[string]string{"owner": "@security-team"}))
+	s := eff.Trigger.Subjects[0]
+	ref := &MessageRef{TS: "1", State: MessageOpen, Title: "@channel old", URL: "u"}
+	for _, layout := range []string{LayoutShort, LayoutDetailed} {
+		rd := testRenderer(t, true, []string{"S0ONCALL01"}, func(p *Params) {
+			p.Layout = layout
+			p.On.Activated.Title = "{{.Subject.Title}}"
+			p.On.Activated.Text = "{{.Subject.Title}} owned by {{index .Subject.Labels \"owner\"}}"
+			p.On.Occurred.Text = "{{.Subject.Title}}"
+		})
+		open := mustOpen(t, rd, eff, s)
+		resolved, err := rd.resolved(eff, "gone", ref, "")
+		require.NoError(t, err)
+		ev, err := rd.event(eff)
+		require.NoError(t, err)
+		for name, m := range map[string]message{"open": open, "resolved": resolved, "event": ev} {
+			text := blocksText(t, m)
+			assert.Contains(t, text, "@channel", "%s %s", layout, name)
+			assert.Equal(t, strings.Count(text, `"type":"mrkdwn"`), strings.Count(text, `"verbatim":true`), "%s %s: every mrkdwn object is verbatim", layout, name)
+			for _, special := range []string{"<!channel>", "<!here>", "<!everyone>", "<@", "<#"} {
+				assert.NotContains(t, text, special, "%s %s", layout, name)
+				assert.NotContains(t, m.Text, special, "%s %s", layout, name)
+			}
+			assert.Equal(t, name != "resolved", strings.Contains(text, "<!subteam^S0ONCALL01>"), "%s %s: only the operator's mention is linked", layout, name)
+		}
+		assert.Contains(t, blocksText(t, open), "@security-team")
+	}
 }
 
 func TestRenderTitleAndReplies(t *testing.T) {
