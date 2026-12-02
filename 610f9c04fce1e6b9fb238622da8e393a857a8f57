@@ -1,0 +1,2 @@
+lisa-addressed:
+- go.mod toolchain go1.27.4 kept through the stack (1ae7fd9). api_url: https, http only for loopback; no userinfo/query/fragment (1ae7fd9). mention: S… IDs and here/channel/everyone only; handles rejected (610f9c0) because link_names is gone.
