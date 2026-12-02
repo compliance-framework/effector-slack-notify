@@ -3,6 +3,7 @@ package internal
 import (
 	"context"
 	"errors"
+	"sync"
 	"testing"
 	"time"
 
@@ -129,4 +130,42 @@ func TestDirectoryWaitsOutRateLimits(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "C0PAYMENTS1", got.Conversation)
 	assert.Equal(t, 2, f.callCount("conversations.list"))
+}
+
+func TestDirectoryPagesChannels(t *testing.T) {
+	f := newFakeSlack(t)
+	f.channels["zz-last"] = "C0ZZLAST001"
+	f.pageSize = 1
+	got, err := newTestDirectory(t, f).resolve(context.Background(), target("slack-channel:#zz-last"))
+	require.NoError(t, err)
+	assert.Equal(t, "C0ZZLAST001", got.Conversation, "a channel on the last page resolves")
+	assert.Equal(t, []string{"", "1", "2"}, f.cursors, "each next_cursor is sent back")
+}
+
+func TestDirectoryLoadOutlivesTheCall(t *testing.T) {
+	f := newFakeSlack(t)
+	release := make(chan struct{})
+	var once sync.Once
+	unblock := func() { once.Do(func() { close(release) }) }
+	t.Cleanup(unblock) // before the fake server stops
+	f.block["users.list"] = release
+	d := newTestDirectory(t, f)
+
+	// A slow users.list: the call gives up at its own deadline...
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	_, err := d.resolve(ctx, target("slack-handle:alice"))
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+
+	// ...channels don't wait for users...
+	got, err := d.resolve(context.Background(), target("slack-channel:#payments"))
+	require.NoError(t, err)
+	assert.Equal(t, "C0PAYMENTS1", got.Conversation)
+
+	// ...and the load carries on, filling the cache for the next call.
+	unblock()
+	got, err = d.resolve(context.Background(), target("slack-handle:alice"))
+	require.NoError(t, err)
+	assert.Equal(t, dmAlice, got.Conversation)
+	assert.Equal(t, 1, f.callCount("users.list"), "the load the first call gave up on filled the cache")
 }

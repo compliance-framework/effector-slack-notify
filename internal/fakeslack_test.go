@@ -3,6 +3,8 @@ package internal
 import (
 	"encoding/json"
 	"net/http"
+	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -22,6 +24,10 @@ type fakeSlack struct {
 	emails    map[string]string // email -> user ID
 	calls     map[string]int
 	rateLimit map[string]int // method -> remaining 429 responses
+
+	pageSize int                      // conversations.list page size; 0 answers in one page
+	cursors  []string                 // every conversations.list cursor received, in order
+	block    map[string]chan struct{} // method -> answered once the channel is closed
 }
 
 func newFakeSlack(t *testing.T) *fakeSlack {
@@ -32,6 +38,7 @@ func newFakeSlack(t *testing.T) *fakeSlack {
 		emails:    map[string]string{},
 		calls:     map[string]int{},
 		rateLimit: map[string]int{},
+		block:     map[string]chan struct{}{},
 	}
 	f.addUser("U0ALICE0001", "alice", "Alice")
 	f.addUser("U0BOB000001", "bob", "gus")
@@ -57,7 +64,11 @@ func newFakeSlack(t *testing.T) *fakeSlack {
 				if limited {
 					f.rateLimit[method]--
 				}
+				block := f.block[method]
 				f.mu.Unlock()
+				if block != nil {
+					<-block
+				}
 				if limited {
 					w.Header().Set("Retry-After", "1")
 					w.WriteHeader(http.StatusTooManyRequests)
@@ -94,14 +105,28 @@ func slackError(w http.ResponseWriter, code string) {
 	writeJSON(w, map[string]any{"ok": false, "error": code})
 }
 
-func (f *fakeSlack) conversationsList(w http.ResponseWriter, _ *http.Request) {
+// conversationsList answers in pages of pageSize channels, sorted by name; the cursor is
+// the index of the page's first channel.
+func (f *fakeSlack) conversationsList(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	var chans []map[string]any
-	for name, id := range f.channels {
-		chans = append(chans, map[string]any{"id": id, "name": name, "is_channel": true})
+	cursor := r.Form.Get("cursor")
+	f.cursors = append(f.cursors, cursor)
+	names := make([]string, 0, len(f.channels))
+	for name := range f.channels {
+		names = append(names, name)
 	}
-	writeJSON(w, map[string]any{"ok": true, "channels": chans, "response_metadata": map[string]any{"next_cursor": ""}})
+	sort.Strings(names)
+	start, _ := strconv.Atoi(cursor)
+	end, next := len(names), ""
+	if f.pageSize > 0 && start+f.pageSize < len(names) {
+		end, next = start+f.pageSize, strconv.Itoa(start+f.pageSize)
+	}
+	chans := []map[string]any{}
+	for _, name := range names[min(start, len(names)):end] {
+		chans = append(chans, map[string]any{"id": f.channels[name], "name": name, "is_channel": true})
+	}
+	writeJSON(w, map[string]any{"ok": true, "channels": chans, "response_metadata": map[string]any{"next_cursor": next}})
 }
 
 func (f *fakeSlack) usersList(w http.ResponseWriter, _ *http.Request) {

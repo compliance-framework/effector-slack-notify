@@ -55,21 +55,82 @@ type targetError struct {
 
 func (e *targetError) Error() string { return e.msg }
 
-// directory caches conversations.list and users.list for TTL.
+// directoryLoadTimeout bounds one conversations.list or users.list load. A load runs on
+// its own context, not the deadline of the call that started it, so a large workspace that
+// needs longer than one Apply still fills the cache for the calls after it.
+const directoryLoadTimeout = 10 * time.Minute
+
+// directory caches conversations.list and users.list for TTL, in separate caches.
 type directory struct {
 	client *slack.Client
 	ttl    time.Duration
 	now    func() time.Time
 
-	mu         sync.Mutex
-	channels   map[string]string // name -> ID
-	channelsAt time.Time
-	users      []slack.User
-	usersAt    time.Time
+	channels *listCache[map[string]string] // name -> ID
+	users    *listCache[[]slack.User]
 }
 
 func newDirectory(client *slack.Client, ttl time.Duration) *directory {
-	return &directory{client: client, ttl: ttl, now: time.Now}
+	d := &directory{client: client, ttl: ttl, now: time.Now}
+	d.channels = &listCache[map[string]string]{d: d, load: d.loadChannels}
+	d.users = &listCache[[]slack.User]{d: d, load: d.loadUsers}
+	return d
+}
+
+// listCache is one cached listing. At most one load runs at a time and its callers share
+// it; the lock is never held across a Slack call, and a caller stops waiting when its ctx
+// ends while the load carries on for the next caller.
+type listCache[T any] struct {
+	d    *directory
+	load func(context.Context) (T, error)
+
+	mu       sync.Mutex
+	val      T
+	loadedAt time.Time // zero until the first successful load
+	inflight *listLoad[T]
+}
+
+type listLoad[T any] struct {
+	done chan struct{}
+	val  T
+	err  error
+}
+
+// get returns the listing, loading it when it was never loaded, has expired, or refresh is
+// set. fresh is true when the value comes from a load that ran for this call.
+func (c *listCache[T]) get(ctx context.Context, refresh bool) (val T, fresh bool, err error) {
+	c.mu.Lock()
+	if !refresh && !c.loadedAt.IsZero() && c.d.now().Sub(c.loadedAt) <= c.d.ttl {
+		val = c.val
+		c.mu.Unlock()
+		return val, false, nil
+	}
+	l := c.inflight
+	if l == nil {
+		l = &listLoad[T]{done: make(chan struct{})}
+		c.inflight = l
+		go c.run(context.WithoutCancel(ctx), l)
+	}
+	c.mu.Unlock()
+	select {
+	case <-l.done:
+		return l.val, true, l.err
+	case <-ctx.Done():
+		return val, false, fmt.Errorf("waiting for the Slack directory to load: %w", ctx.Err())
+	}
+}
+
+func (c *listCache[T]) run(ctx context.Context, l *listLoad[T]) {
+	ctx, cancel := context.WithTimeout(ctx, directoryLoadTimeout)
+	defer cancel()
+	l.val, l.err = c.load(ctx)
+	c.mu.Lock()
+	if l.err == nil {
+		c.val, c.loadedAt = l.val, c.d.now()
+	}
+	c.inflight = nil
+	c.mu.Unlock()
+	close(l.done)
 }
 
 // splitTarget returns the scheme and value of t, from its scheme/value or its identity.
@@ -147,30 +208,25 @@ func (d *directory) openDM(ctx context.Context, userID string) (resolved, error)
 // channelID looks a channel name up in the cached conversations.list, refreshing the cache
 // once on a miss so a channel created after the last load is found.
 func (d *directory) channelID(ctx context.Context, name string) (string, error) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	fresh := false
-	if d.channels == nil || d.now().Sub(d.channelsAt) > d.ttl {
-		if err := d.loadChannelsLocked(ctx); err != nil {
-			return "", err
-		}
-		fresh = true
+	channels, fresh, err := d.channels.get(ctx, false)
+	if err != nil {
+		return "", err
 	}
-	if id, ok := d.channels[name]; ok {
+	if id, ok := channels[name]; ok {
 		return id, nil
 	}
 	if !fresh {
-		if err := d.loadChannelsLocked(ctx); err != nil {
+		if channels, _, err = d.channels.get(ctx, true); err != nil {
 			return "", err
 		}
-		if id, ok := d.channels[name]; ok {
+		if id, ok := channels[name]; ok {
 			return id, nil
 		}
 	}
 	return "", &targetError{msg: fmt.Sprintf("Slack channel #%s not found (channel_not_found): check the name, or invite the bot if it is private", name)}
 }
 
-func (d *directory) loadChannelsLocked(ctx context.Context) error {
+func (d *directory) loadChannels(ctx context.Context) (map[string]string, error) {
 	channels := map[string]string{}
 	params := &slack.GetConversationsParameters{
 		Types:           []string{"public_channel", "private_channel"},
@@ -186,40 +242,32 @@ func (d *directory) loadChannelsLocked(ctx context.Context) error {
 			return err
 		})
 		if err != nil {
-			return fmt.Errorf("list Slack channels: %w", err)
+			return nil, fmt.Errorf("list Slack channels: %w", err)
 		}
 		for _, c := range page {
 			channels[c.Name] = c.ID
 		}
 		if next == "" {
-			break
+			return channels, nil
 		}
 		params.Cursor = next
 	}
-	d.channels = channels
-	d.channelsAt = d.now()
-	return nil
 }
 
 // userByHandle matches handle against users' name, then profile.display_name, in the
 // cached users.list. No match or several matches is an error.
 func (d *directory) userByHandle(ctx context.Context, handle string) (string, error) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	fresh := false
-	if d.users == nil || d.now().Sub(d.usersAt) > d.ttl {
-		if err := d.loadUsersLocked(ctx); err != nil {
-			return "", err
-		}
-		fresh = true
+	users, fresh, err := d.users.get(ctx, false)
+	if err != nil {
+		return "", err
 	}
-	id, err := matchHandle(d.users, handle)
+	id, err := matchHandle(users, handle)
 	var te *targetError
 	if errors.As(err, &te) && te.notFound && !fresh {
-		if err := d.loadUsersLocked(ctx); err != nil {
+		if users, _, err = d.users.get(ctx, true); err != nil {
 			return "", err
 		}
-		return matchHandle(d.users, handle)
+		return matchHandle(users, handle)
 	}
 	return id, err
 }
@@ -259,13 +307,11 @@ func matchHandle(users []slack.User, handle string) (string, error) {
 	}
 }
 
-func (d *directory) loadUsersLocked(ctx context.Context) error {
+func (d *directory) loadUsers(ctx context.Context) ([]slack.User, error) {
 	// GetUsersContext pages through users.list and waits out rate limits itself, bounded by ctx.
 	users, err := d.client.GetUsersContext(ctx, slack.GetUsersOptionLimit(200))
 	if err != nil {
-		return fmt.Errorf("list Slack users: %w", err)
+		return nil, fmt.Errorf("list Slack users: %w", err)
 	}
-	d.users = users
-	d.usersAt = d.now()
-	return nil
+	return users, nil
 }
