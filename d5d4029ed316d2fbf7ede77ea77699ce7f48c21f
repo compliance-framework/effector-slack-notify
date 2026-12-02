@@ -1,0 +1,5 @@
+lisa-design:
+- PoC follow-up 2: PoC commit c91acfc (posting to #name and user IDs without lookups, chat:write only) is NOT ported. Channel names resolve through a cached conversations.list (channels:read, groups:read), people get a DM through conversations.open (im:write), as in the LLD's scope list.
+- Caches (channels, users) live directory_ttl and reload once on a miss, so a channel or user created after the load is found without waiting for the TTL; a miss right after a load doesn't reload again.
+- slack-handle matches name first, then profile.display_name, case-insensitively, skipping deleted users, bots and USLACKBOT; several matches fail with the IDs so the operator can switch to slack-user:<ID>.
+- Rate limits: wait Retry-After only when it fits the call's deadline (minus 2s), at most 5 times; otherwise a rateLimitedError carrying the wait, and the agent retries.
