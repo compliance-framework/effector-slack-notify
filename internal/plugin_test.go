@@ -571,7 +571,7 @@ func TestChannelPostsMentionGroups(t *testing.T) {
 	f := newFakeSlack(t)
 	p := newPlugin(t, f)
 	a := subject(subjA, "Stream A", map[string]string{"team": "platform", "_policy_digest": "sha256:x"})
-	cfg := map[string]any{"mention": []any{"platform-oncall", "S0GROUP01"}}
+	cfg := map[string]any{"mention": []any{"here", "S0GROUP01"}}
 	params := map[string]any{"on": map[string]any{"activated": map[string]any{"title": "Platform evidence failing"}}}
 
 	res, err := p.Apply(ctx(t), withParams(t, request(t, baseEffect("slack-channel:#platform-alerts", a), cfg), params))
@@ -580,8 +580,8 @@ func TestChannelPostsMentionGroups(t *testing.T) {
 	posts := f.topLevelPosts()
 	require.Len(t, posts, 1)
 	assert.Equal(t, "C0PLATFORM1", posts[0].Channel)
-	assert.True(t, posts[0].LinkNames)
-	assert.Contains(t, posts[0].Blocks, "@platform-oncall")
+	assert.False(t, posts[0].LinkNames)
+	assert.Contains(t, posts[0].Blocks, "<!here>")
 	assert.Contains(t, posts[0].Blocks, "<!subteam^S0GROUP01>")
 	assert.Contains(t, posts[0].Blocks, "Platform evidence failing")
 	assert.Contains(t, posts[0].Blocks, "team: platform")
@@ -596,7 +596,8 @@ func TestChannelPostsMentionGroups(t *testing.T) {
 	f2 := newFakeSlack(t)
 	_, err = newPlugin(t, f2).Apply(ctx(t), request(t, baseEffect("slack-user:U0ALICE0001", a), cfg))
 	require.NoError(t, err)
-	assert.NotContains(t, f2.topLevelPosts()[0].Blocks, "platform-oncall")
+	assert.NotContains(t, f2.topLevelPosts()[0].Blocks, "<!here>")
+	assert.NotContains(t, f2.topLevelPosts()[0].Blocks, "subteam")
 }
 
 func TestChannelByID(t *testing.T) {

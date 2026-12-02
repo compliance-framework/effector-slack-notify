@@ -65,8 +65,8 @@ func TestReconcile(t *testing.T) {
 	assert.Empty(t, resp.GetOutcomes())
 }
 
-// Reconcile doesn't edit messages whose content is unchanged, and permalinks
-// already known (refs or applied links) aren't fetched again after a restart.
+// Reconcile doesn't edit messages whose content is unchanged, and permalinks already
+// known in refs aren't fetched again after a restart.
 func TestReconcileLeavesUnchangedMessagesAndKnownPermalinks(t *testing.T) {
 	f := newFakeSlack(t)
 	a, b := subject(subjA, "A", nil), subject(subjB, "B", nil)
@@ -83,7 +83,8 @@ func TestReconcileLeavesUnchangedMessagesAndKnownPermalinks(t *testing.T) {
 	assert.Empty(t, resp.GetOutcomes())
 	assert.Empty(t, f.allUpdates(), "no edit for unchanged messages")
 
-	// Refs without permalinks (an older plugin) but applied links: still no fetch.
+	// Refs without permalinks (an older plugin): fetched again, not matched to applied links
+	// by title (titles aren't unique).
 	refs := resultRefs(t, res)
 	for _, m := range refs.Messages {
 		m.Permalink = ""
@@ -97,5 +98,5 @@ func TestReconcileLeavesUnchangedMessagesAndKnownPermalinks(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, effector.StatusApplied, res2.GetStatus(), res2.GetMessage())
 	assert.Len(t, res2.GetLinks(), 2)
-	assert.Equal(t, 2, f.callCount("chat.getPermalink"), "permalinks came from applied links")
+	assert.Equal(t, 4, f.callCount("chat.getPermalink"), "one fetch per message without a permalink")
 }

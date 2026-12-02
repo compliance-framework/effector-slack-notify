@@ -12,8 +12,11 @@ import (
 // workspace. Every call on it answers channel_not_found.
 const goneChannel = "C0GONE00001"
 
-// When the stored conversation is gone, the plugin drops it with its messages, resolves the
-// target again and posts afresh, instead of failing on the same refs forever.
+// When Slack answers channel_not_found for the stored conversation and the target now
+// resolves to a different one, the plugin drops the stored conversation with its messages and
+// posts afresh, instead of failing on the same refs forever. When the target resolves to the
+// same conversation, or can't be resolved (the bot was removed from a private channel), the
+// refs are kept and the call fails.
 func TestGoneConversationPostsAfresh(t *testing.T) {
 	a, b := subject(subjA, "A", nil), subject(subjB, "B", nil)
 	gone := func() map[string]*MessageRef {
@@ -89,7 +92,7 @@ func TestGoneConversationPostsAfresh(t *testing.T) {
 		assert.Empty(t, f.replies())
 	})
 
-	t.Run("a target that resolves to a conversation Slack doesn't know still fails", func(t *testing.T) {
+	t.Run("a target that resolves to the same conversation keeps the refs and fails", func(t *testing.T) {
 		f := newFakeSlack(t)
 		e := withRefs(baseEffect("slack-channel:"+goneChannel, a), goneChannel, map[string]*MessageRef{
 			subjA: {TS: "1.000001", State: MessageOpen},
@@ -99,7 +102,35 @@ func TestGoneConversationPostsAfresh(t *testing.T) {
 		assert.Equal(t, effector.StatusFailed, res.GetStatus())
 		assert.Contains(t, res.GetMessage(), "Slack channel "+goneChannel+" not found (channel_not_found)")
 		assert.Equal(t, 1, f.callCount("chat.update"))
-		assert.Equal(t, 1, f.callCount("chat.postMessage"), "one fresh post, no loop")
-		assert.Empty(t, resultRefs(t, res).Messages)
+		assert.Equal(t, 0, f.callCount("chat.postMessage"), "nothing posted afresh")
+		refs := resultRefs(t, res)
+		assert.Equal(t, goneChannel, refs.Conversation)
+		assert.Equal(t, map[string]string{subjA: MessageOpen}, states(refs), "refs kept")
+	})
+
+	t.Run("a #name target that no longer resolves (bot removed) keeps the refs and fails", func(t *testing.T) {
+		f := newFakeSlack(t)
+		e := withRefs(baseEffect("slack-channel:#private-ops", a), goneChannel, map[string]*MessageRef{
+			subjA: {TS: "1.000001", State: MessageOpen},
+		})
+		e.Generation, e.Transition = 5, TransitionRedelivered
+		res := applyWith(t, newPlugin(t, f), e, nil, false)
+		assert.Equal(t, effector.StatusFailed, res.GetStatus())
+		assert.Contains(t, res.GetMessage(), "Slack channel "+goneChannel+" not found (channel_not_found)")
+		assert.Equal(t, 1, f.callCount("conversations.list"), "the target was resolved again")
+		assert.Equal(t, 0, f.callCount("chat.postMessage"))
+		refs := resultRefs(t, res)
+		assert.Equal(t, goneChannel, refs.Conversation)
+		assert.Equal(t, map[string]string{subjA: MessageOpen}, states(refs), "refs kept")
+
+		// Once the bot is back, the same refs are edited, not posted again.
+		f.mu.Lock()
+		f.channels["private-ops"] = goneChannel
+		f.mu.Unlock()
+		f.seed(goneChannel, "1.000001")
+		res = applyWith(t, newPlugin(t, f), e, nil, false)
+		require.Equal(t, effector.StatusApplied, res.GetStatus(), res.GetMessage())
+		assert.Equal(t, 0, f.callCount("chat.postMessage"))
+		assert.Equal(t, 2, f.callCount("chat.update"))
 	})
 }

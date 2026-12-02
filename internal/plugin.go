@@ -281,17 +281,24 @@ func (r *run) conversation(ctx context.Context) (string, bool) {
 	return res.Conversation, true
 }
 
-// forgetConversation drops the stored conversation conv, with every message in it, when Slack
-// answers channel_not_found for it (the channel was deleted, or the refs come from another
-// workspace): the call then resolves the target again and posts afresh, instead of failing on
-// the same refs forever. It applies once per call, and only to a conversation read from refs;
-// a conversation the target just resolved to fails as usual.
-func (r *run) forgetConversation(conv string) bool {
+// forgetConversation handles channel_not_found for the stored conversation conv. Slack
+// answers it when the channel was deleted (or the refs come from another workspace), but also
+// when the bot was removed from a private channel, so the target is resolved again first. Only
+// when it now resolves to a different conversation are conv and every message in it dropped:
+// the call then posts afresh in the new one. When it resolves to the same conversation, or
+// can't be resolved, the refs are kept and the call fails with channel_not_found, so the
+// messages are edited again once the bot is back. It applies once per call, and only to a
+// conversation read from refs; a conversation the target just resolved to fails as usual.
+func (r *run) forgetConversation(ctx context.Context, conv string) bool {
 	if r.forgot || r.resolvedHere || r.refs.Conversation == "" || conv != r.refs.Conversation {
 		return false
 	}
-	r.forgot, r.changed = true, true
-	r.refs.Conversation = ""
+	res, err := r.dir.resolve(ctx, r.eff.Target)
+	if err != nil || res.Conversation == conv {
+		return false
+	}
+	r.forgot, r.changed, r.resolvedHere = true, true, true
+	r.refs.Conversation = res.Conversation
 	r.refs.Messages = map[string]*MessageRef{}
 	return true
 }
@@ -528,7 +535,7 @@ func (r *run) post(ctx context.Context, conv string, msg message, thread string)
 	if err == nil {
 		return ts, true
 	}
-	if slackErrorCode(err) == "channel_not_found" && r.forgetConversation(conv) {
+	if slackErrorCode(err) == "channel_not_found" && r.forgetConversation(ctx, conv) {
 		if thread != "" {
 			// The thread went with the conversation: the caller posts afresh.
 			return "", false
@@ -543,7 +550,7 @@ func (r *run) post(ctx context.Context, conv string, msg message, thread string)
 }
 
 // edit updates a message. notFound reports Slack's message_not_found, or a stored
-// conversation that is gone (forgetConversation dropped it).
+// conversation that is gone (forgetConversation moved to the target's new one).
 func (r *run) edit(ctx context.Context, conv, ts string, msg message) (notFound, ok bool) {
 	if r.stopped {
 		return false, false
@@ -559,7 +566,7 @@ func (r *run) edit(ctx context.Context, conv, ts string, msg message) (notFound,
 	case "message_not_found":
 		return true, false
 	case "channel_not_found":
-		if r.forgetConversation(conv) {
+		if r.forgetConversation(ctx, conv) {
 			return true, false
 		}
 	}
