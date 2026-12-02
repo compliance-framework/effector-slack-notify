@@ -1,0 +1,3 @@
+lisa-design:
+- The README documents the scope set the LLD lists (not the PoC's chat:write-only set): names are resolved (channels:read, groups:read), DMs opened (im:write).
+- The gRPC round-trip test drives the plugin through effector.EffectorGRPCPlugin, as the agent does, so a contract drift between the agent's effector package and this plugin fails here.
