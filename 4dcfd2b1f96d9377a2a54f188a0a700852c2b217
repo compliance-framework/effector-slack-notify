@@ -1,0 +1,2 @@
+lisa-design:
+CI/release: shared compliance-framework/workflows callers pinned to v1.9.2 (dc74348), modeled on plugin-github-repositories master. The copied .golangci.yml is removed: CI uses the shared base config (no drift). release-please manifest seeded 0.0.0 + shared initial-version 0.1.0 (new-repo convention: first release PR proposes 0.1.0). release.yml passes no protocol-version: release-go-plugin always annotates (default "2"), which the agent ignores for type: effector. rc tags never move :latest (handled by the shared workflow's tag rules).
