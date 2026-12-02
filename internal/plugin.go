@@ -60,6 +60,7 @@ func (p *Plugin) Describe(context.Context) (*proto.Manifest, error) {
 			RuleKinds:          []string{"state", "event"},
 			TargetSchemes:      schemes,
 			ActionConfigSchema: []byte(actionConfigSchema),
+			ParamsSchema:       paramsSchema,
 			SupportsExceptions: false,
 		}},
 	}, nil

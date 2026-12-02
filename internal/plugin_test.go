@@ -130,6 +130,7 @@ func TestDescribe(t *testing.T) {
 	}, patterns)
 	assert.True(t, json.Valid(m.GetPluginConfigSchema()))
 	assert.True(t, json.Valid(c.GetActionConfigSchema()))
+	assert.Equal(t, paramsSchema, c.GetParamsSchema())
 }
 
 func TestNotImplementedYet(t *testing.T) {

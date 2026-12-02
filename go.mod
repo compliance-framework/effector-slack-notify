@@ -15,6 +15,7 @@ replace github.com/compliance-framework/api => ../api
 
 require (
 	github.com/compliance-framework/agent v0.0.0
+	github.com/compliance-framework/api v0.22.5
 	github.com/slack-go/slack v0.36.0
 	github.com/stretchr/testify v1.12.1
 	google.golang.org/grpc v1.85.0
@@ -24,7 +25,6 @@ require (
 require (
 	github.com/agnivade/levenshtein v1.2.1 // indirect
 	github.com/cespare/xxhash/v2 v2.3.0 // indirect
-	github.com/compliance-framework/api v0.22.5 // indirect
 	github.com/decred/dcrd/dcrec/secp256k1/v4 v4.4.1 // indirect
 	github.com/defenseunicorns/go-oscal v0.7.2 // indirect
 	github.com/fatih/color v1.18.0 // indirect
