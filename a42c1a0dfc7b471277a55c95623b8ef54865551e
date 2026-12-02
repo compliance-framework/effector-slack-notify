@@ -1,0 +1,7 @@
+lisa-design:
+- Messages are Block Kit plus a fallback text; the fallback escapes the title and subject title too (a subject title may hold <!channel>).
+- System labels (names starting with "_", e.g. _agent, _policy_digest) are never shown.
+- Mentions only go into open channel posts and event posts, never DMs or resolved messages; handles rely on link_names, S… IDs render as <!subteam^…>, here/channel/everyone as <!…>.
+- A resolved message renders from refs (title, url) when the subject is no longer listed (a cleared effect).
+- fitSection keeps the head (mentions, marker) and tail (status, links) whole and cuts the text to fit Slack's 3000-character section limit (longer fails the whole post with invalid_blocks).
+- digest() hashes text and blocks so the runtime only edits messages whose rendered content changed.
