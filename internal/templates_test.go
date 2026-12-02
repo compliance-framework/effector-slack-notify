@@ -91,7 +91,7 @@ func TestTemplateSafety(t *testing.T) {
 			"{{range .Subject.Labels}}{{range $.Subject.Labels}}x{{end}}{{end}}": "range can't be nested",
 			"{{if .Rule}}{{range 3}}{{end}}{{end}}":                              "range is only supported over .Subject.Labels",
 			"{{with .Rule}}{{range 3}}{{end}}{{end}}":                            "range is only supported over .Subject.Labels",
-			"{{exec}}":                                                           `function "exec" not defined`,
+			"{{exec}}": `function "exec" not defined`,
 		} {
 			p := DefaultParams()
 			p.On.Activated.Text = tpl
