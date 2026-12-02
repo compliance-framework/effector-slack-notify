@@ -2,6 +2,8 @@ module github.com/compliance-framework/effector-slack-notify
 
 go 1.26.1
 
+toolchain go1.27.4
+
 // Until the effectors release candidates exist, build against sibling checkouts of the
 // agent and api effectors stacks (../agent, ../api). The agent replaces the api the same
 // way, and the tests use the api's pkg/effector/params, so both are replaced here. The

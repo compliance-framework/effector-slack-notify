@@ -3,6 +3,7 @@ package internal
 import (
 	"errors"
 	"fmt"
+	"net"
 	"net/url"
 	"regexp"
 	"sort"
@@ -54,8 +55,12 @@ func ParsePluginConfig(raw map[string]any) (*PluginConfig, error) {
 				continue
 			}
 			u, err := url.Parse(s)
-			if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
-				errs = append(errs, "api_url: must be an http(s) URL")
+			if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+				errs = append(errs, "api_url: must be an http(s) URL without credentials, query or fragment")
+				continue
+			}
+			if u.Scheme == "http" && !isLoopback(u.Hostname()) {
+				errs = append(errs, "api_url: must be https (http only for localhost, which tests use): the bot token is sent with every call")
 				continue
 			}
 			if !strings.HasSuffix(s, "/") {
@@ -139,6 +144,15 @@ func toStringList(v any) ([]string, bool) {
 	return nil, false
 }
 
+// isLoopback reports whether host is localhost or a loopback IP address.
+func isLoopback(host string) bool {
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
 func sortedKeys(m map[string]any) []string {
 	keys := make([]string, 0, len(m))
 	for k := range m {
@@ -155,7 +169,7 @@ const pluginConfigSchema = `{
   "required": ["bot_token"],
   "properties": {
     "bot_token": {"type": "string", "pattern": "^xoxb-", "description": "Slack bot token, usually ${env:SLACK_BOT_TOKEN}"},
-    "api_url": {"type": "string", "format": "uri", "description": "Slack API base URL, for tests"},
+    "api_url": {"type": "string", "format": "uri", "description": "Slack API base URL, for tests (https, or http for localhost only)"},
     "directory_ttl": {"type": "string", "default": "15m", "description": "How long the channel and user caches live"}
   }
 }`

@@ -28,6 +28,10 @@ func TestConfigure(t *testing.T) {
 		{"user token", map[string]any{"bot_token": "xoxp-1", "api_url": f.url()}, "bot token"},
 		{"bad ttl", map[string]any{"bot_token": "xoxb-1", "api_url": f.url(), "directory_ttl": "soon"}, "directory_ttl"},
 		{"bad url", map[string]any{"bot_token": "xoxb-1", "api_url": "ftp://x"}, "api_url"},
+		{"http to a remote host", map[string]any{"bot_token": "xoxb-1", "api_url": "http://slack.example.com/api/"}, "api_url: must be https"},
+		{"url with credentials", map[string]any{"bot_token": "xoxb-1", "api_url": "https://u:p@slack.example.com/api/"}, "without credentials"},
+		{"url with query", map[string]any{"bot_token": "xoxb-1", "api_url": "https://slack.example.com/api/?x=1"}, "without credentials, query"},
+		{"url with fragment", map[string]any{"bot_token": "xoxb-1", "api_url": "https://slack.example.com/api/#x"}, "or fragment"},
 		{"unknown key", map[string]any{"bot_token": "xoxb-1", "api_url": f.url(), "token": "x"}, "token: unknown key"},
 		{"ok", map[string]any{"bot_token": "xoxb-1", "api_url": f.url(), "directory_ttl": "5m"}, ""},
 	}
