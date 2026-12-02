@@ -1,0 +1,2 @@
+lisa-addressed:
+- no link_names on posts/edits/replies; permalink only from ref or chat.getPermalink (cc8c44c). size-exception label: 1038 lines.
