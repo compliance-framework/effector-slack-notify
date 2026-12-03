@@ -466,6 +466,191 @@ func TestRepostedMessageGetsItsOwnPermalink(t *testing.T) {
 	assert.Equal(t, want, resultRefs(t, res).Messages[subjA].Permalink)
 }
 
+// "updated" also resolves open messages of subjects no longer listed, even when
+// changes.left doesn't name them (an earlier generation's departure was missed).
+func TestUpdatedResolvesUnlistedSubjects(t *testing.T) {
+	f := newFakeSlack(t)
+	p := newPlugin(t, f)
+	a, b := subject(subjA, "A", nil), subject(subjB, "B", nil)
+	e := baseEffect("slack-handle:alice", a)
+	e.Generation, e.Transition = 5, TransitionUpdated
+	e = withRefs(e, dmAlice, map[string]*MessageRef{
+		subjA: {TS: "1.000001", State: MessageOpen, Digest: openDigest(t, e, a)},
+		subjB: {TS: "1.000002", State: MessageOpen, Title: b.Title},
+	})
+	f.seed(dmAlice, "1.000001")
+	f.seed(dmAlice, "1.000002")
+	res, err := p.Apply(ctx(t), request(t, e, nil))
+	require.NoError(t, err)
+	require.Equal(t, effector.StatusApplied, res.GetStatus(), res.GetMessage())
+	assert.Equal(t, map[string]string{subjA: MessageOpen, subjB: MessageResolved}, states(resultRefs(t, res)))
+	assert.Equal(t, []string{"No longer matching."}, texts(f.replies()))
+	assert.Len(t, f.allUpdates(), 1, "only B is edited")
+}
+
+// TestTwoStreamsLifecycle is the Alice example: two failing streams, two DMs, each
+// resolved on its own, with repeats and finished in between.
+func TestTwoStreamsLifecycle(t *testing.T) {
+	f := newFakeSlack(t)
+	p := newPlugin(t, f)
+	a := subject(subjA, "Stream A", map[string]string{"owner": "alice"})
+	b := subject(subjB, "Stream B", map[string]string{"owner": "alice"})
+
+	apply := func(eff *Effect) *proto.Result {
+		res, err := p.Apply(ctx(t), request(t, eff, nil))
+		require.NoError(t, err)
+		require.Equal(t, effector.StatusApplied, res.GetStatus(), res.GetMessage())
+		// Like the API: hand back what was reported.
+		return res
+	}
+	next := func(prev *proto.Result, gen uint64, transition string, subjects ...Subject) *Effect {
+		e := baseEffect("slack-handle:alice", subjects...)
+		e.Generation, e.Transition = gen, transition
+		e.Applied = &Applied{Generation: gen - 1, Status: "applied", Refs: prev.GetRefs().AsMap()}
+		return e
+	}
+
+	r1 := apply(baseEffect("slack-handle:alice", a, b))
+	require.Len(t, f.topLevelPosts(), 2)
+	for _, m := range f.topLevelPosts() {
+		assert.Equal(t, dmAlice, m.Channel)
+	}
+
+	// Same generation again (agent retry): nothing new is posted.
+	apply(baseEffect("slack-handle:alice", a, b))
+	assert.Len(t, f.topLevelPosts(), 2)
+
+	e := next(r1, 2, TransitionRepeated, a, b)
+	e.RepeatCount, e.MaxRepeats = 1, 3
+	r2 := apply(e)
+	assert.Equal(t, []string{"Reminder 1 of 3: still matching.", "Reminder 1 of 3: still matching."}, texts(f.replies()))
+
+	// Stream A passes.
+	e = next(r2, 3, TransitionUpdated, b)
+	e.Trigger.Changes = Changes{Left: []string{subjA}}
+	r3 := apply(e)
+	assert.Equal(t, map[string]string{subjA: MessageResolved, subjB: MessageOpen}, states(resultRefs(t, r3)))
+	assert.Len(t, f.replies(), 3)
+
+	e = next(r3, 4, TransitionFinished, b)
+	e.RepeatCount, e.MaxRepeats = 3, 3
+	r4 := apply(e)
+	require.Len(t, f.replies(), 4, "one reply, in B's open thread")
+	assert.Equal(t, "Reminder 3 of 3. No more reminders.", f.replies()[3].Text)
+
+	// Stream B passes: the effect clears. A's resolve was confirmed by the API (applied
+	// refs), so it is dropped from refs.
+	e = next(r4, 5, TransitionCleared)
+	e.State = StateInactive
+	res, err := p.Clear(ctx(t), request(t, e, nil))
+	require.NoError(t, err)
+	assert.Equal(t, map[string]string{subjB: MessageResolved}, states(resultRefs(t, res)))
+	assert.Len(t, f.topLevelPosts(), 2, "never a second message per stream")
+	assert.False(t, p.refs.has(e.ID), "a cleared effect is forgotten")
+}
+
+func TestRestartUsesAppliedRefs(t *testing.T) {
+	f := newFakeSlack(t)
+	a := subject(subjA, "Stream A", nil)
+	res, err := newPlugin(t, f).Apply(ctx(t), request(t, baseEffect("slack-handle:alice", a), nil))
+	require.NoError(t, err)
+
+	// A new plugin process only has the API's applied refs.
+	e := baseEffect("slack-handle:alice", a)
+	e.Generation, e.Transition = 2, TransitionRedelivered
+	e.Applied = &Applied{Generation: 1, Status: "applied", Refs: res.GetRefs().AsMap()}
+	res, err = newPlugin(t, f).Apply(ctx(t), request(t, e, nil))
+	require.NoError(t, err)
+	assert.Equal(t, effector.StatusApplied, res.GetStatus())
+	assert.Len(t, f.topLevelPosts(), 1)
+	assert.Len(t, f.allUpdates(), 1)
+	assert.Equal(t, 1, f.callCount("users.list"), "conversation came from refs")
+}
+
+func TestChannelPostsMentionGroups(t *testing.T) {
+	f := newFakeSlack(t)
+	p := newPlugin(t, f)
+	a := subject(subjA, "Stream A", map[string]string{"team": "platform", "_policy_digest": "sha256:x"})
+	cfg := map[string]any{"mention": []any{"here", "S0GROUP01"}}
+	params := map[string]any{"on": map[string]any{"activated": map[string]any{"title": "Platform evidence failing"}}}
+
+	res, err := p.Apply(ctx(t), withParams(t, request(t, baseEffect("slack-channel:#platform-alerts", a), cfg), params))
+	require.NoError(t, err)
+	require.Equal(t, effector.StatusApplied, res.GetStatus(), res.GetMessage())
+	posts := f.topLevelPosts()
+	require.Len(t, posts, 1)
+	assert.Equal(t, "C0PLATFORM1", posts[0].Channel)
+	assert.False(t, posts[0].LinkNames)
+	assert.Contains(t, posts[0].Blocks, "<!here>")
+	assert.Contains(t, posts[0].Blocks, "<!subteam^S0GROUP01>")
+	assert.Contains(t, posts[0].Blocks, "Platform evidence failing")
+	assert.Contains(t, posts[0].Blocks, "team: platform")
+	assert.NotContains(t, posts[0].Blocks, "_policy_digest")
+
+	// Channel name lookups are cached.
+	_, err = p.Apply(ctx(t), request(t, baseEffect("slack-channel:#payments", a), cfg))
+	require.NoError(t, err)
+	assert.Equal(t, 1, f.callCount("conversations.list"))
+
+	// DMs don't mention.
+	f2 := newFakeSlack(t)
+	_, err = newPlugin(t, f2).Apply(ctx(t), request(t, baseEffect("slack-user:U0ALICE0001", a), cfg))
+	require.NoError(t, err)
+	assert.NotContains(t, f2.topLevelPosts()[0].Blocks, "<!here>")
+	assert.NotContains(t, f2.topLevelPosts()[0].Blocks, "subteam")
+}
+
+func TestChannelByID(t *testing.T) {
+	f := newFakeSlack(t)
+	p := newPlugin(t, f)
+	res, err := p.Apply(ctx(t), request(t, baseEffect("slack-channel:C0PAYMENTS1", subject(subjA, "A", nil)), nil))
+	require.NoError(t, err)
+	assert.Equal(t, effector.StatusApplied, res.GetStatus(), res.GetMessage())
+	assert.Equal(t, 0, f.callCount("conversations.list"))
+}
+
+func TestRateLimit(t *testing.T) {
+	t.Run("waits out Retry-After within the deadline", func(t *testing.T) {
+		f := newFakeSlack(t)
+		p := newPlugin(t, f)
+		f.rateLimit["chat.postMessage"] = 1
+		res, err := p.Apply(ctx(t), request(t, baseEffect("slack-user:U0ALICE0001", subject(subjA, "A", nil)), nil))
+		require.NoError(t, err)
+		assert.Equal(t, effector.StatusApplied, res.GetStatus(), res.GetMessage())
+		assert.Len(t, f.topLevelPosts(), 1)
+	})
+	t.Run("fails with the wait when it doesn't fit", func(t *testing.T) {
+		f := newFakeSlack(t)
+		p := newPlugin(t, f)
+		f.rateLimit["chat.postMessage"] = 1
+		c, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+		defer cancel()
+		res, err := p.Apply(c, request(t, baseEffect("slack-user:U0ALICE0001", subject(subjA, "A", nil), subject(subjB, "B", nil)), nil))
+		require.NoError(t, err)
+		assert.Equal(t, effector.StatusFailed, res.GetStatus())
+		assert.Contains(t, res.GetMessage(), "retry after 1s")
+		assert.Equal(t, 1, f.callCount("chat.postMessage"), "stops calling Slack once rate limited")
+	})
+}
+
+func TestOwnRefsWinOverStaleAppliedRefs(t *testing.T) {
+	f := newFakeSlack(t)
+	p := newPlugin(t, f)
+	a, b := subject(subjA, "A", nil), subject(subjB, "B", nil)
+	res, err := p.Apply(ctx(t), request(t, baseEffect("slack-user:U0ALICE0001", a), nil))
+	require.NoError(t, err)
+	require.Equal(t, effector.StatusApplied, res.GetStatus())
+
+	// A later generation whose applied block predates the first report: the plugin's own
+	// refs win, so A isn't posted twice.
+	e := baseEffect("slack-user:U0ALICE0001", a, b)
+	e.Generation = 2
+	res, err = p.Apply(ctx(t), request(t, e, nil))
+	require.NoError(t, err)
+	assert.Equal(t, effector.StatusApplied, res.GetStatus())
+	assert.Len(t, f.topLevelPosts(), 2)
+}
+
 func TestConfigure(t *testing.T) {
 	f := newFakeSlack(t)
 	tests := []struct {
@@ -580,10 +765,4 @@ func TestDescribe(t *testing.T) {
 	assert.True(t, json.Valid(m.GetPluginConfigSchema()))
 	assert.True(t, json.Valid(c.GetActionConfigSchema()))
 	assert.Equal(t, paramsSchema, c.GetParamsSchema())
-}
-
-func TestReconcileNotImplementedYet(t *testing.T) {
-	resp, err := New().Reconcile(context.Background(), &proto.ReconcileRequest{})
-	require.NoError(t, err)
-	assert.Empty(t, resp.GetOutcomes())
 }

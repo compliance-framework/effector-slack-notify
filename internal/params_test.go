@@ -7,6 +7,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/compliance-framework/agent/effector"
 	"github.com/compliance-framework/agent/effector/proto"
 	"github.com/compliance-framework/api/pkg/effector/params"
 	"github.com/stretchr/testify/assert"
@@ -147,4 +148,201 @@ func TestStyleMarker(t *testing.T) {
 		assert.Equal(t, marker, p.marker(), style)
 	}
 	assert.ElementsMatch(t, styles, slices.Collect(maps.Keys(styleMarkers)), "every style has a marker")
+}
+
+// applyWith runs one Apply (or Clear) with params against f and returns the result.
+func applyWith(t *testing.T, p *Plugin, e *Effect, prm map[string]any, clear bool) *proto.Result {
+	t.Helper()
+	req := request(t, e, nil)
+	if prm != nil {
+		req = withParams(t, req, prm)
+	}
+	var res *proto.Result
+	var err error
+	if clear {
+		res, err = p.Clear(ctx(t), req)
+	} else {
+		res, err = p.Apply(ctx(t), req)
+	}
+	require.NoError(t, err)
+	return res
+}
+
+func TestOnParams(t *testing.T) {
+	a, b := subject(subjA, "A", nil), subject(subjB, "B", nil)
+	openAB := func() map[string]*MessageRef {
+		return map[string]*MessageRef{
+			subjA: {TS: "1.000001", State: MessageOpen, Title: a.Title, URL: a.URL},
+			subjB: {TS: "1.000002", State: MessageOpen, Title: b.Title, URL: b.URL},
+		}
+	}
+	seeded := func(f *fakeSlack) {
+		f.seed(dmAlice, "1.000001")
+		f.seed(dmAlice, "1.000002")
+	}
+	on := func(transition string, kv map[string]any) map[string]any {
+		return map[string]any{"on": map[string]any{transition: kv}}
+	}
+
+	t.Run("activated style, title and text word the message", func(t *testing.T) {
+		f := newFakeSlack(t)
+		res := applyWith(t, newPlugin(t, f), baseEffect("slack-handle:alice", a), on("activated", map[string]any{
+			"style": "bad", "title": "Failing: {{.Rule}}", "text": "{{.Subject.Title}} needs a look",
+		}), false)
+		require.Equal(t, effector.StatusApplied, res.GetStatus(), res.GetMessage())
+		require.Len(t, f.topLevelPosts(), 1)
+		m := f.topLevelPosts()[0]
+		assert.Contains(t, m.Blocks, ":red_circle:")
+		assert.Contains(t, m.Blocks, "Failing: ")
+		assert.Contains(t, m.Blocks, "A needs a look")
+	})
+	t.Run("entered subjects are always posted", func(t *testing.T) {
+		f := newFakeSlack(t)
+		seeded(f)
+		c := subject(subjC, "C", nil)
+		e := withRefs(baseEffect("slack-handle:alice", a, b, c), dmAlice, openAB())
+		e.Generation, e.Transition = 5, TransitionUpdated
+		e.Trigger.Changes = Changes{Entered: []string{subjC}}
+		res := applyWith(t, newPlugin(t, f), e, nil, false)
+		require.Equal(t, effector.StatusApplied, res.GetStatus(), res.GetMessage())
+		assert.Len(t, f.topLevelPosts(), 1)
+		assert.Equal(t, map[string]string{subjA: MessageOpen, subjB: MessageOpen, subjC: MessageOpen}, states(resultRefs(t, res)))
+	})
+	for _, tc := range []struct {
+		transition string
+		state      string
+	}{{TransitionRepeated, StateActive}, {TransitionFinished, StateFinished}} {
+		t.Run(tc.transition+" reply off and custom text", func(t *testing.T) {
+			f := newFakeSlack(t)
+			seeded(f)
+			e := withRefs(baseEffect("slack-handle:alice", a, b), dmAlice, openAB())
+			e.Generation, e.Transition, e.State, e.RepeatCount, e.Action.MaxRepeats = 5, tc.transition, tc.state, 2, 3
+			p := newPlugin(t, f)
+			res := applyWith(t, p, e, on(tc.transition, map[string]any{"reply": false}), false)
+			require.Equal(t, effector.StatusApplied, res.GetStatus(), res.GetMessage())
+			assert.Empty(t, f.replies())
+
+			e.Generation = 6
+			res = applyWith(t, p, e, on(tc.transition, map[string]any{"text": "{{.Subject.Title}}: {{.Transition}} {{.RepeatCount}}/{{.MaxRepeats}}"}), false)
+			require.Equal(t, effector.StatusApplied, res.GetStatus(), res.GetMessage())
+			assert.Equal(t, []string{"A: " + tc.transition + " 2/3", "B: " + tc.transition + " 2/3"}, texts(f.replies()))
+		})
+	}
+	clearCases := []struct {
+		name        string
+		cleared     map[string]any
+		wantUpdates int
+		wantReplies []string
+	}{
+		{"resolve and reply (defaults)", nil, 1, []string{"No longer matching."}},
+		{"resolve off", map[string]any{"resolve": false}, 0, []string{"No longer matching."}},
+		{"reply off", map[string]any{"reply": false}, 1, nil},
+		{"both off", map[string]any{"resolve": false, "reply": false}, 0, nil},
+		{"custom text", map[string]any{"text": "{{.Subject.Title}} is fine now ({{.Transition}})"}, 1, nil},
+	}
+	for _, tc := range clearCases {
+		t.Run("updated left: "+tc.name, func(t *testing.T) {
+			f := newFakeSlack(t)
+			seeded(f)
+			e := withRefs(baseEffect("slack-handle:alice", b), dmAlice, openAB())
+			e.Generation, e.Transition = 5, TransitionUpdated
+			e.Trigger.Changes = Changes{Left: []string{subjA}}
+			e.Applied.Refs["messages"].(map[string]any)[subjB].(map[string]any)["digest"] = openDigest(t, e, b)
+			var prm map[string]any
+			if tc.cleared != nil {
+				prm = on("cleared", tc.cleared)
+			}
+			p := newPlugin(t, f)
+			res := applyWith(t, p, e, prm, false)
+			require.Equal(t, effector.StatusApplied, res.GetStatus(), res.GetMessage())
+			assert.Len(t, f.allUpdates(), tc.wantUpdates)
+			want := tc.wantReplies
+			if tc.name == "custom text" {
+				want = []string{"A is fine now (updated)"}
+			}
+			assert.Equal(t, want, texts(f.replies()))
+			assert.Equal(t, map[string]string{subjA: MessageResolved, subjB: MessageOpen}, states(resultRefs(t, res)))
+
+			// The resolved subject is never handled again.
+			e2 := withRefs(baseEffect("slack-handle:alice", b), dmAlice, resultRefs(t, res).Messages)
+			e2.Generation, e2.Transition = 6, TransitionUpdated
+			e2.Applied.Refs["messages"].(map[string]any)[subjB].(map[string]any)["digest"] = openDigest(t, e2, b)
+			applyWith(t, p, e2, prm, false)
+			assert.Len(t, f.allUpdates(), tc.wantUpdates)
+			assert.Len(t, f.replies(), len(want))
+		})
+	}
+	t.Run("cleared with reply off only edits", func(t *testing.T) {
+		f := newFakeSlack(t)
+		seeded(f)
+		e := withRefs(baseEffect("slack-handle:alice"), dmAlice, openAB())
+		e.Generation, e.Transition, e.State = 5, TransitionCleared, StateInactive
+		res := applyWith(t, newPlugin(t, f), e, on("cleared", map[string]any{"reply": false}), true)
+		require.Equal(t, effector.StatusApplied, res.GetStatus(), res.GetMessage())
+		assert.Len(t, f.allUpdates(), 2)
+		assert.Empty(t, f.replies())
+	})
+	t.Run("occurred custom text", func(t *testing.T) {
+		f := newFakeSlack(t)
+		e := baseEffect("slack-channel:#platform-alerts", a)
+		e.Transition, e.State = TransitionOccurred, StateOccurred
+		e.Trigger.Event = &Event{Type: "risk.accepted"}
+		res := applyWith(t, newPlugin(t, f), e, on("occurred", map[string]any{"text": "Accepted: {{.Subject.Title}}"}), false)
+		require.Equal(t, effector.StatusApplied, res.GetStatus(), res.GetMessage())
+		require.Len(t, f.topLevelPosts(), 1)
+		assert.Equal(t, "Accepted: A", f.topLevelPosts()[0].Text)
+	})
+}
+
+func TestTemplateErrorFailsTheCall(t *testing.T) {
+	a := subject(subjA, "A", nil)
+	for name, prm := range map[string]map[string]any{
+		"parse":                 {"on": map[string]any{"activated": map[string]any{"text": "{{.Subject.Title"}}},
+		"execute":               {"on": map[string]any{"activated": map[string]any{"title": "{{.Subject.Nope}}"}}},
+		"unused reply template": {"on": map[string]any{"finished": map[string]any{"text": "{{if}}"}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFakeSlack(t)
+			res := applyWith(t, newPlugin(t, f), baseEffect("slack-handle:alice", a), prm, false)
+			assert.Equal(t, effector.StatusFailed, res.GetStatus())
+			assert.Contains(t, res.GetMessage(), "params ")
+			assert.Empty(t, f.topLevelPosts(), "nothing is posted")
+		})
+	}
+	t.Run("reply template", func(t *testing.T) {
+		f := newFakeSlack(t)
+		f.seed(dmAlice, "1.000001")
+		e := withRefs(baseEffect("slack-handle:alice", a), dmAlice, map[string]*MessageRef{subjA: {TS: "1.000001", State: MessageOpen}})
+		e.Generation, e.Transition, e.RepeatCount = 5, TransitionRepeated, 1
+		e.Applied.Refs["messages"].(map[string]any)[subjA].(map[string]any)["digest"] = openDigest(t, e, a)
+		res := applyWith(t, newPlugin(t, f), e, map[string]any{"on": map[string]any{"repeated": map[string]any{"text": "{{.Nope}}"}}}, false)
+		assert.Equal(t, effector.StatusFailed, res.GetStatus())
+		assert.Contains(t, res.GetMessage(), "params on.repeated.text")
+		assert.Empty(t, f.replies())
+	})
+}
+
+// A rule's params changed: the agent redelivers, and every open message is re-rendered.
+func TestRedeliveredReRendersWithNewParams(t *testing.T) {
+	f := newFakeSlack(t)
+	p := newPlugin(t, f)
+	a, b := subject(subjA, "A", nil), subject(subjB, "B", nil)
+	res := applyWith(t, p, baseEffect("slack-handle:alice", a, b), nil, false)
+	require.Equal(t, effector.StatusApplied, res.GetStatus(), res.GetMessage())
+	for _, m := range f.topLevelPosts() {
+		assert.Contains(t, m.Blocks, ":white_circle:")
+	}
+
+	e := baseEffect("slack-handle:alice", a, b)
+	e.Generation, e.Transition = 2, TransitionRedelivered
+	e.Applied = &Applied{Generation: 1, Status: "applied", Refs: res.GetRefs().AsMap()}
+	res = applyWith(t, p, e, map[string]any{"on": map[string]any{"activated": map[string]any{"style": "good", "text": "{{.Subject.Title}} is compliant"}}}, false)
+	require.Equal(t, effector.StatusApplied, res.GetStatus(), res.GetMessage())
+	updates := f.allUpdates()
+	require.Len(t, updates, 2)
+	for _, u := range updates {
+		assert.Contains(t, u.Blocks, ":large_green_circle:")
+		assert.Contains(t, u.Blocks, "is compliant")
+	}
+	assert.Len(t, f.topLevelPosts(), 2, "edited, not re-posted")
 }
