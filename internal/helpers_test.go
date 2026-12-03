@@ -3,6 +3,11 @@ package internal
 import (
 	"encoding/json"
 	"strings"
+	"testing"
+
+	"github.com/compliance-framework/agent/effector/proto"
+	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/types/known/structpb"
 )
 
 // Shared test fixtures: three subjects (evidence streams) and Alice's DM.
@@ -50,4 +55,13 @@ func states(r *Refs) map[string]string {
 		out[k] = m.State
 	}
 	return out
+}
+
+// withParams sets the request's effective params, as the agent sends them.
+func withParams(t *testing.T, req *proto.EffectRequest, params map[string]any) *proto.EffectRequest {
+	t.Helper()
+	s, err := structpb.NewStruct(params)
+	require.NoError(t, err)
+	req.Params = s
+	return req
 }
