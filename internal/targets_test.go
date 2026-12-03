@@ -33,9 +33,11 @@ func TestResolve(t *testing.T) {
 		{"slack-email:alice@example.com", resolved{Conversation: dmAlice}, ""},
 		{"slack-handle:alice", resolved{Conversation: dmAlice}, ""},
 		{"slack-handle:ALICE", resolved{}, "doesn't match"},
-		{"slack-handle:dave", resolved{Conversation: "D0DAVE00001"}, ""}, // display name, no name matches
-		{"slack-handle:gus", resolved{}, `Slack handle "gus" is ambiguous: display name of U0BOB000001, U0GUS000001; use slack-user:<ID>`},
-		{"slack-handle:nobody", resolved{}, `no Slack user with handle "nobody" (matched against name and display name)`},
+		{"slack-handle:dave.smith", resolved{Conversation: "D0DAVE00001"}, ""},
+		// Display names don't match: "Dave" is dave.smith's, "gus" is shared by two users.
+		{"slack-handle:dave", resolved{}, `no Slack user with handle "dave" (matched against the Slack name, not the display name)`},
+		{"slack-handle:gus", resolved{}, `no Slack user with handle "gus"`},
+		{"slack-handle:nobody", resolved{}, `no Slack user with handle "nobody" (matched against the Slack name, not the display name)`},
 		{"slack-handle:carol", resolved{}, `no Slack user with handle "carol"`}, // deleted users don't match
 		{"slack-channel:#nope", resolved{}, "Slack channel #nope not found (channel_not_found)"},
 		{"slack-email:nobody@example.com", resolved{}, "no Slack user with email nobody@example.com (users_not_found)"},
@@ -99,7 +101,7 @@ func TestDirectoryCaches(t *testing.T) {
 
 	// Handles: one users.list, reloaded once on a miss.
 	resolve("slack-handle:alice")
-	resolve("slack-handle:dave")
+	resolve("slack-handle:dave.smith")
 	assert.Equal(t, 1, f.callCount("users.list"))
 	f.mu.Lock()
 	f.addUser("U0ERIN00001", "erin", "")

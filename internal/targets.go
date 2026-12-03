@@ -29,7 +29,7 @@ var targetSchemes = []targetScheme{
 	{SchemeChannel, `^(#[a-z0-9._-]{1,80}|C[A-Z0-9]{8,})$`, "A Slack channel, by #name or by channel ID", "slack-channel:#platform-alerts"},
 	{SchemeUser, `^[UW][A-Z0-9]{8,}$`, "A Slack member ID; the plugin sends a DM", "slack-user:U0123ABCDE"},
 	{SchemeEmail, `^[^@\s]+@[^@\s]+$`, "The email of a Slack member; the plugin sends a DM", "slack-email:alice@example.com"},
-	{SchemeHandle, `^[a-z0-9._-]{1,80}$`, "A Slack username (name, then display name); the plugin sends a DM", "slack-handle:alice"},
+	{SchemeHandle, `^[a-z0-9._-]{1,80}$`, "A Slack username (the user's name, not the display name); the plugin sends a DM", "slack-handle:alice"},
 }
 
 var schemePatterns = func() map[string]*regexp.Regexp {
@@ -254,8 +254,8 @@ func (d *directory) loadChannels(ctx context.Context) (map[string]string, error)
 	}
 }
 
-// userByHandle matches handle against users' name, then profile.display_name, in the
-// cached users.list. No match or several matches is an error.
+// userByHandle matches handle against users' name (not the display name) in the cached
+// users.list. No match or several matches is an error.
 func (d *directory) userByHandle(ctx context.Context, handle string) (string, error) {
 	users, fresh, err := d.users.get(ctx, false)
 	if err != nil {
@@ -286,24 +286,13 @@ func matchHandle(users []slack.User, handle string) (string, error) {
 		return out
 	}
 	byName := match(func(u slack.User) bool { return strings.EqualFold(u.Name, handle) })
-	if len(byName) == 1 {
-		return byName[0].ID, nil
-	}
-	if len(byName) > 1 {
-		return "", &targetError{msg: fmt.Sprintf("Slack handle %q is ambiguous: %d users have that name", handle, len(byName))}
-	}
-	byDisplay := match(func(u slack.User) bool { return strings.EqualFold(u.Profile.DisplayName, handle) })
-	switch len(byDisplay) {
+	switch len(byName) {
 	case 1:
-		return byDisplay[0].ID, nil
+		return byName[0].ID, nil
 	case 0:
-		return "", &targetError{msg: fmt.Sprintf("no Slack user with handle %q (matched against name and display name)", handle), notFound: true}
+		return "", &targetError{msg: fmt.Sprintf("no Slack user with handle %q (matched against the Slack name, not the display name)", handle), notFound: true}
 	default:
-		ids := make([]string, 0, len(byDisplay))
-		for _, u := range byDisplay {
-			ids = append(ids, u.ID)
-		}
-		return "", &targetError{msg: fmt.Sprintf("Slack handle %q is ambiguous: display name of %s; use slack-user:<ID>", handle, strings.Join(ids, ", "))}
+		return "", &targetError{msg: fmt.Sprintf("Slack handle %q is ambiguous: %d users have that name", handle, len(byName))}
 	}
 }
 
