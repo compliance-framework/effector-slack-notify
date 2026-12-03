@@ -43,7 +43,7 @@ no exceptions, and a `params_schema` (see [rule parameters](#rule-parameters)).
 | `slack-channel` | `#name` or a `C…` ID | The channel; names through a cached `conversations.list` |
 | `slack-user` | `U…`/`W…` member ID | A DM (`conversations.open`) |
 | `slack-email` | an email | `users.lookupByEmail`, then a DM |
-| `slack-handle` | a Slack username | `name`, then `profile.display_name`, from a cached `users.list`, then a DM. No match or several → `failed` |
+| `slack-handle` | a Slack username | the user's `name` only (not the display name), from a cached `users.list`, then a DM. No match or several → `failed` |
 
 The channel and user caches are separate and live for `directory_ttl`; a name that misses a
 cache loaded earlier reloads it once. One load of each runs at a time, shared by the calls
