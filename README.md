@@ -20,10 +20,6 @@ make test    # unit tests against a fake Slack (slacktest), with -race
 make lint    # go vet and golangci-lint (CI lints with the compliance-framework shared config)
 ```
 
-Until the effectors release candidates exist, `go.mod` replaces the agent and api modules with
-sibling checkouts (`../agent` and `../api`, each at its effectors stack top), so clone both next
-to this repository to build.
-
 ## Release
 
 Releases go through release-please: merging its release PR tags `vX.Y.Z` and publishes the
