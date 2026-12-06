@@ -8,18 +8,23 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestParseEffectAcceptsWebhookBody(t *testing.T) {
-	eff, err := ParseEffect([]byte(`{"type":"effect.apply","effect":{"id":"eff_1","generation":2,"action":{"effect":"notify"}}}`))
-	require.NoError(t, err)
-	assert.Equal(t, "eff_1", eff.ID)
-	assert.Equal(t, uint64(2), eff.Generation)
-	eff, err = ParseEffect([]byte(`{"id":"eff_2","action":{"effect":"notify"}}`))
+func TestParseEffect(t *testing.T) {
+	eff, err := ParseEffect([]byte(`{"id":"eff_2","generation":2,"action":{"effect":"notify"}}`))
 	require.NoError(t, err)
 	assert.Equal(t, "eff_2", eff.ID)
+	assert.Equal(t, uint64(2), eff.Generation)
 	for _, raw := range []string{``, `{}`, `[1]`, `{"id":`} {
 		_, err = ParseEffect([]byte(raw))
 		assert.Error(t, err, raw)
 	}
+}
+
+// The agent passes the effect object itself. A whole webhook body is not unwrapped: it
+// decodes as an effect with no id, and is refused.
+func TestParseEffectRefusesWebhookBody(t *testing.T) {
+	_, err := ParseEffect([]byte(`{"type":"effect.apply","agent-id":"agt_1","effect":{"id":"eff_1","generation":2,"action":{"effect":"notify"}}}`))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "no id")
 }
 
 func TestParseEffectRoundTrip(t *testing.T) {

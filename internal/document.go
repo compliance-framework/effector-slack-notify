@@ -129,17 +129,12 @@ type subjectDocument struct {
 	Labels map[string]string `json:"labels"`
 }
 
-// ParseEffect decodes an effect document. It accepts the effect object itself and, for
-// robustness, a whole webhook body ({"type": ..., "effect": {...}}).
+// ParseEffect decodes an effect document: the effect object itself, as the agent passes it.
+// A whole webhook body ({"type": ..., "effect": {...}}) is not unwrapped: it has no id at
+// the top level, so it is refused.
 func ParseEffect(raw []byte) (*Effect, error) {
 	if len(raw) == 0 {
 		return nil, errors.New("empty effect document")
-	}
-	var wrapper struct {
-		Effect json.RawMessage `json:"effect"`
-	}
-	if err := json.Unmarshal(raw, &wrapper); err == nil && len(wrapper.Effect) > 0 && wrapper.Effect[0] == '{' {
-		raw = wrapper.Effect
 	}
 	var eff Effect
 	if err := json.Unmarshal(raw, &eff); err != nil {
