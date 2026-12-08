@@ -1,12 +1,12 @@
 module github.com/compliance-framework/effector-slack-notify
 
-go 1.26.1
+go 1.27.0
 
 toolchain go1.27.4
 
 require (
-	github.com/compliance-framework/agent v0.10.0-rc1
-	github.com/compliance-framework/api v0.23.0-rc1
+	github.com/compliance-framework/agent v0.10.0-rc2
+	github.com/compliance-framework/api v0.23.0-rc2
 	github.com/hashicorp/go-plugin v1.8.0
 	github.com/slack-go/slack v0.36.0
 	github.com/stretchr/testify v1.12.1
@@ -21,7 +21,7 @@ require (
 	github.com/defenseunicorns/go-oscal v0.7.2 // indirect
 	github.com/fatih/color v1.18.0 // indirect
 	github.com/go-viper/mapstructure/v2 v2.5.0 // indirect
-	github.com/gobwas/glob v1.0.0 // indirect
+	github.com/gobwas/glob v1.1.0 // indirect
 	github.com/goccy/go-json v0.10.6 // indirect
 	github.com/golang/protobuf v1.5.4 // indirect
 	github.com/google/go-containerregistry v0.22.1 // indirect
@@ -37,7 +37,7 @@ require (
 	github.com/lestrrat-go/jwx/v3 v3.3.0 // indirect
 	github.com/lestrrat-go/option/v2 v2.0.0 // indirect
 	github.com/mattn/go-colorable v0.1.15 // indirect
-	github.com/mattn/go-isatty v0.0.22 // indirect
+	github.com/mattn/go-isatty v0.0.24 // indirect
 	github.com/oklog/run v1.2.0 // indirect
 	github.com/open-policy-agent/opa v1.22.0 // indirect
 	github.com/opencontainers/go-digest v1.0.0 // indirect
