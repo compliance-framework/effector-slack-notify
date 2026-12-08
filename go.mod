@@ -5,8 +5,8 @@ go 1.27.0
 toolchain go1.27.4
 
 require (
-	github.com/compliance-framework/agent v0.10.0-rc2
-	github.com/compliance-framework/api v0.23.0-rc2
+	github.com/compliance-framework/agent v0.10.0-rc3
+	github.com/compliance-framework/api v0.23.0-rc3
 	github.com/hashicorp/go-plugin v1.8.0
 	github.com/slack-go/slack v0.36.0
 	github.com/stretchr/testify v1.12.1
