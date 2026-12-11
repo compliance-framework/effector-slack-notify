@@ -1,0 +1,14 @@
+# Changelog
+
+## 0.1.0 (2026-12-11)
+
+
+### Features
+
+* slack-handle matches display names; add slack-username for Slack names ([#17](https://github.com/compliance-framework/effector-slack-notify/issues/17)) ([d562e16](https://github.com/compliance-framework/effector-slack-notify/commit/d562e161cf2d3ccc6cb584c13d5cd6a5705fbf99))
+* slack-notify effector ([#13](https://github.com/compliance-framework/effector-slack-notify/issues/13)) ([b73a2f6](https://github.com/compliance-framework/effector-slack-notify/commit/b73a2f629eea476dd7e212d59e408551c61ead0e))
+
+
+### Bug Fixes
+
+* **deps:** bump agent to v0.10.0-rc3 and api to v0.23.0-rc3 ([#15](https://github.com/compliance-framework/effector-slack-notify/issues/15)) ([427fb42](https://github.com/compliance-framework/effector-slack-notify/commit/427fb429eb546d558af5875bb5f634854f0192a8))
