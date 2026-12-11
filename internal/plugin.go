@@ -43,7 +43,7 @@ func New() *Plugin {
 	return &Plugin{refs: newRefStore()}
 }
 
-// Describe returns the manifest: one notify capability with four target schemes.
+// Describe returns the manifest: one notify capability with five target schemes.
 func (p *Plugin) Describe(context.Context) (*proto.Manifest, error) {
 	schemes := make([]*proto.TargetScheme, 0, len(targetSchemes))
 	for _, s := range targetSchemes {

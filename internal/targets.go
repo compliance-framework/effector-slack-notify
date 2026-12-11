@@ -14,10 +14,11 @@ import (
 
 // Target schemes.
 const (
-	SchemeChannel = "slack-channel"
-	SchemeUser    = "slack-user"
-	SchemeEmail   = "slack-email"
-	SchemeHandle  = "slack-handle"
+	SchemeChannel  = "slack-channel"
+	SchemeUser     = "slack-user"
+	SchemeEmail    = "slack-email"
+	SchemeHandle   = "slack-handle"
+	SchemeUsername = "slack-username"
 )
 
 // targetScheme is a scheme's manifest entry.
@@ -29,7 +30,10 @@ var targetSchemes = []targetScheme{
 	{SchemeChannel, `^(#[a-z0-9._-]{1,80}|C[A-Z0-9]{8,})$`, "A Slack channel, by #name or by channel ID", "slack-channel:#platform-alerts"},
 	{SchemeUser, `^[UW][A-Z0-9]{8,}$`, "A Slack member ID; the plugin sends a DM", "slack-user:U0123ABCDE"},
 	{SchemeEmail, `^[^@\s]+@[^@\s]+$`, "The email of a Slack member; the plugin sends a DM", "slack-email:alice@example.com"},
-	{SchemeHandle, `^[a-z0-9._-]{1,80}$`, "A Slack username (the user's name, not the display name); the plugin sends a DM", "slack-handle:alice"},
+	// A display name: 1-80 characters, no @ or control characters, no leading or trailing
+	// whitespace; a leading @ is allowed and dropped before matching.
+	{SchemeHandle, `^@?[^@\s\x00-\x1f]([^@\x00-\x1f]{0,78}[^@\s\x00-\x1f])?$`, "A Slack display name (the name shown in Slack, not the username); the plugin sends a DM", "slack-handle:Alice Smith"},
+	{SchemeUsername, `^[a-z0-9._-]{1,80}$`, "A Slack username (the user's name, not the display name); the plugin sends a DM", "slack-username:alice"},
 }
 
 var schemePatterns = func() map[string]*regexp.Regexp {
@@ -178,8 +182,8 @@ func (d *directory) resolve(ctx context.Context, t Target) (resolved, error) {
 			return resolved{}, err
 		}
 		return d.openDM(ctx, user.ID)
-	case SchemeHandle:
-		id, err := d.userByHandle(ctx, value)
+	case SchemeHandle, SchemeUsername:
+		id, err := d.userBy(ctx, userLookups[scheme], value)
 		if err != nil {
 			return resolved{}, err
 		}
@@ -254,45 +258,70 @@ func (d *directory) loadChannels(ctx context.Context) (map[string]string, error)
 	}
 }
 
-// userByHandle matches handle against users' name (not the display name) in the cached
-// users.list. No match or several matches is an error.
-func (d *directory) userByHandle(ctx context.Context, handle string) (string, error) {
+// userLookup is how a people scheme matches a value against users.list.
+type userLookup struct {
+	scheme string
+	field  string // what is matched, for errors: "display name", "username"
+	hint   string // appended to the not-found error
+	match  func(u slack.User, value string) bool
+}
+
+var userLookups = map[string]userLookup{
+	SchemeHandle: {
+		scheme: SchemeHandle,
+		field:  "display name",
+		hint:   "slack-handle matches the display name only; users without one can't be matched by handle: use slack-username:, slack-email: or slack-user:",
+		match: func(u slack.User, v string) bool {
+			v = strings.TrimPrefix(v, "@")
+			return strings.EqualFold(u.Profile.DisplayName, v) || strings.EqualFold(u.Profile.DisplayNameNormalized, v)
+		},
+	},
+	SchemeUsername: {
+		scheme: SchemeUsername,
+		field:  "username",
+		hint:   "slack-username matches the Slack name, not the display name",
+		match:  func(u slack.User, v string) bool { return strings.EqualFold(u.Name, v) },
+	},
+}
+
+// userBy matches value in the cached users.list (shared by every people scheme), refreshing
+// the cache once on a miss so a user who joined after the last load is found. No match or
+// several matches is an error.
+func (d *directory) userBy(ctx context.Context, l userLookup, value string) (string, error) {
 	users, fresh, err := d.users.get(ctx, false)
 	if err != nil {
 		return "", err
 	}
-	id, err := matchHandle(users, handle)
+	id, err := matchUser(users, l, value)
 	var te *targetError
 	if errors.As(err, &te) && te.notFound && !fresh {
 		if users, _, err = d.users.get(ctx, true); err != nil {
 			return "", err
 		}
-		return matchHandle(users, handle)
+		return matchUser(users, l, value)
 	}
 	return id, err
 }
 
-func matchHandle(users []slack.User, handle string) (string, error) {
-	match := func(f func(u slack.User) bool) []slack.User {
-		var out []slack.User
-		for _, u := range users {
-			if u.Deleted || u.IsBot || u.ID == "USLACKBOT" {
-				continue
-			}
-			if f(u) {
-				out = append(out, u)
-			}
+// matchUser returns the one active, human user l matches value against: deleted users, bots
+// and Slackbot never match.
+func matchUser(users []slack.User, l userLookup, value string) (string, error) {
+	var ids []string
+	for _, u := range users {
+		if u.Deleted || u.IsBot || u.ID == "USLACKBOT" {
+			continue
 		}
-		return out
+		if l.match(u, value) {
+			ids = append(ids, u.ID)
+		}
 	}
-	byName := match(func(u slack.User) bool { return strings.EqualFold(u.Name, handle) })
-	switch len(byName) {
+	switch len(ids) {
 	case 1:
-		return byName[0].ID, nil
+		return ids[0], nil
 	case 0:
-		return "", &targetError{msg: fmt.Sprintf("no Slack user with handle %q (matched against the Slack name, not the display name)", handle), notFound: true}
+		return "", &targetError{msg: fmt.Sprintf("no Slack user with %s %q (%s)", l.field, value, l.hint), notFound: true}
 	default:
-		return "", &targetError{msg: fmt.Sprintf("Slack handle %q is ambiguous: %d users have that name", handle, len(byName))}
+		return "", &targetError{msg: fmt.Sprintf("%s:%s is ambiguous: users %s have that %s; target one of them with slack-user:<ID>", l.scheme, value, strings.Join(ids, ", "), l.field)}
 	}
 }
 

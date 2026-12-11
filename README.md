@@ -39,9 +39,14 @@ no exceptions, and a `params_schema` (see [rule parameters](#rule-parameters)).
 | `slack-channel` | `#name` or a `C…` ID | The channel; names through a cached `conversations.list` |
 | `slack-user` | `U…`/`W…` member ID | A DM (`conversations.open`) |
 | `slack-email` | an email | `users.lookupByEmail`, then a DM |
-| `slack-handle` | a Slack username | the user's `name` only (not the display name), from a cached `users.list`, then a DM. No match or several → `failed` |
+| `slack-handle` | a Slack display name (1–80 characters, an optional leading `@` is dropped) | the user's `profile.display_name` (or `display_name_normalized`) only, case-insensitively, from a cached `users.list`, then a DM. Users without a display name can't be matched: use `slack-username`, `slack-email` or `slack-user`. No match or several → `failed` |
+| `slack-username` | a Slack username (`[a-z0-9._-]`, 1–80) | the user's `name` only (not the display name), case-insensitively, from the same cached `users.list`, then a DM. No match or several → `failed` |
 
-The channel and user caches are separate and live for `directory_ttl`; a name that misses a
+`slack-handle` and `slack-username` skip deleted users, bots and Slackbot. When several users
+match, the call fails listing their IDs: target one of them with `slack-user:<ID>`.
+
+The channel and user caches are separate (`slack-handle` and `slack-username` share the user
+cache) and live for `directory_ttl`; a name that misses a
 cache loaded earlier reloads it once. One load of each runs at a time, shared by the calls
 that need it, for up to 10 minutes: a call waits for it only until its own deadline, and in a
 large workspace whose `users.list` outlasts one call, the load carries on and fills the cache
@@ -74,8 +79,8 @@ Bot scopes:
 | `chat:write` | Posting, editing and replying |
 | `chat:write.public` | Posting to public channels the bot hasn't joined |
 | `channels:read`, `groups:read` | Resolving `#name` channel targets (public, private) through `conversations.list` |
-| `im:write` | Opening DMs (`conversations.open`) for `slack-user`, `slack-email` and `slack-handle` |
-| `users:read` | `slack-handle` targets (`users.list`) |
+| `im:write` | Opening DMs (`conversations.open`) for `slack-user`, `slack-email`, `slack-handle` and `slack-username` |
+| `users:read` | `slack-handle` and `slack-username` targets (`users.list`) |
 | `users:read.email` | `slack-email` targets (`users.lookupByEmail`) |
 
 A private channel needs the bot invited.
@@ -155,10 +160,10 @@ plugins:
       directory_ttl: 15m
     actions:
       notify-owner:
-        description: DM the evidence owner (its "owner" label is their Slack handle)
+        description: DM the evidence owner (its "owner" label is their Slack username)
         effect: notify
         targets:
-          include: ["slack-handle:*"]
+          include: ["slack-username:*"]
         params:
           defaults:
             on:
@@ -183,8 +188,10 @@ plugins:
 ```
 
 A rule action using `notify-owner` builds the target from the evidence's labels:
-`target: { expr: '"slack-handle:" + subject.labels["owner"]' }`, with the rule guarded by
-`"owner" in subject.labels`.
+`target: { expr: '"slack-username:" + subject.labels["owner"]' }`, with the rule guarded by
+`"owner" in subject.labels`. When the label holds the person's display name instead (as
+shown in Slack, e.g. `Alice Smith`), include `slack-handle:*` and build
+`"slack-handle:" + subject.labels["owner"]`.
 
 ## Behaviour
 

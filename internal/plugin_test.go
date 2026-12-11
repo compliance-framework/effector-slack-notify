@@ -757,10 +757,11 @@ func TestDescribe(t *testing.T) {
 		assert.Regexp(t, s.GetValuePattern(), strings.SplitN(s.GetExample(), ":", 2)[1], "example matches its pattern")
 	}
 	assert.Equal(t, map[string]string{
-		SchemeChannel: `^(#[a-z0-9._-]{1,80}|C[A-Z0-9]{8,})$`,
-		SchemeUser:    `^[UW][A-Z0-9]{8,}$`,
-		SchemeEmail:   `^[^@\s]+@[^@\s]+$`,
-		SchemeHandle:  `^[a-z0-9._-]{1,80}$`,
+		SchemeChannel:  `^(#[a-z0-9._-]{1,80}|C[A-Z0-9]{8,})$`,
+		SchemeUser:     `^[UW][A-Z0-9]{8,}$`,
+		SchemeEmail:    `^[^@\s]+@[^@\s]+$`,
+		SchemeHandle:   `^@?[^@\s\x00-\x1f]([^@\x00-\x1f]{0,78}[^@\s\x00-\x1f])?$`,
+		SchemeUsername: `^[a-z0-9._-]{1,80}$`,
 	}, patterns)
 	assert.True(t, json.Valid(m.GetPluginConfigSchema()))
 	assert.True(t, json.Valid(c.GetActionConfigSchema()))
