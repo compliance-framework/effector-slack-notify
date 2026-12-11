@@ -1,0 +1,4 @@
+lisa-addressed:
+- PR #17 thread README.md:193 (CORE-DOC-001): display-name example now includes slack-handle:** with a sentence on why (* doesn't match /, display names like "Alice Smith (she/her)" contain one). No other slack-handle:* in README.
+- PR #17 thread internal/targets.go:35 (nit): slack-handle pattern is now ^@?[^@\p{C}\p{Z}](?:(?:[^@\p{C}\p{Z}]| ){0,78}[^@\p{C}\p{Z}])?$ matching unicode.IsPrint (API ParseIdentity). Verified in Go (agrees with IsPrint on NBSP, DEL, C1, ZWSP, unassigned U+0378) and in JS with the u flag. The pattern is compiled by Go RE2 (api targets.CompileValuePattern, agent runtime); the UI doesn't compile value_pattern today.
+- PR #17 review body (README.md:10): companion api docs PR opened (see PR body link).
