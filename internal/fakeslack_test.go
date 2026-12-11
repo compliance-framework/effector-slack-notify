@@ -59,6 +59,8 @@ func newFakeSlack(t *testing.T) *fakeSlack {
 	f.addUser("U0FRANK0001", "frank", "") // no display name
 	f.addUser("U0GRACE0001", "grace.h", "Grace Hopper")
 	f.addUser("U0JOSE00001", "jose", "José")
+	f.addUser("U0ZOE000001", "zoe", "Zoë 🚀")
+	f.addUser("U0ASMITH001", "asmith", "Alice Smith (she/her)")
 	f.users = append(f.users, map[string]any{"id": "U0BOT000001", "name": "deploybot", "is_bot": true, "profile": map[string]any{"display_name": "Deploy Bot"}})
 	f.emails["alice@example.com"] = "U0ALICE0001"
 	f.users = append(f.users, map[string]any{"id": "U0DELETED01", "name": "carol", "deleted": true, "profile": map[string]any{}})

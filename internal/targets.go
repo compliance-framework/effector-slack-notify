@@ -30,9 +30,11 @@ var targetSchemes = []targetScheme{
 	{SchemeChannel, `^(#[a-z0-9._-]{1,80}|C[A-Z0-9]{8,})$`, "A Slack channel, by #name or by channel ID", "slack-channel:#platform-alerts"},
 	{SchemeUser, `^[UW][A-Z0-9]{8,}$`, "A Slack member ID; the plugin sends a DM", "slack-user:U0123ABCDE"},
 	{SchemeEmail, `^[^@\s]+@[^@\s]+$`, "The email of a Slack member; the plugin sends a DM", "slack-email:alice@example.com"},
-	// A display name: 1-80 characters, no @ or control characters, no leading or trailing
-	// whitespace; a leading @ is allowed and dropped before matching.
-	{SchemeHandle, `^@?[^@\s\x00-\x1f]([^@\x00-\x1f]{0,78}[^@\s\x00-\x1f])?$`, "A Slack display name (the name shown in Slack, not the username); the plugin sends a DM", "slack-handle:Alice Smith"},
+	// A display name: 1-80 printable characters (what the API's identities accept: no control,
+	// format or separator characters but the plain space, which can't lead or trail) and no
+	// @; a leading @ is allowed and dropped before matching. \p{..} classes need JavaScript's
+	// u flag.
+	{SchemeHandle, `^@?[^@\p{C}\p{Z}](?:(?:[^@\p{C}\p{Z}]| ){0,78}[^@\p{C}\p{Z}])?$`, "A Slack display name (the name shown in Slack, not the username); the plugin sends a DM", "slack-handle:Alice Smith"},
 	{SchemeUsername, `^[a-z0-9._-]{1,80}$`, "A Slack username (the user's name, not the display name); the plugin sends a DM", "slack-username:alice"},
 }
 

@@ -39,7 +39,7 @@ no exceptions, and a `params_schema` (see [rule parameters](#rule-parameters)).
 | `slack-channel` | `#name` or a `C…` ID | The channel; names through a cached `conversations.list` |
 | `slack-user` | `U…`/`W…` member ID | A DM (`conversations.open`) |
 | `slack-email` | an email | `users.lookupByEmail`, then a DM |
-| `slack-handle` | a Slack display name (1–80 characters, an optional leading `@` is dropped) | the user's `profile.display_name` (or `display_name_normalized`) only, case-insensitively, from a cached `users.list`, then a DM. Users without a display name can't be matched: use `slack-username`, `slack-email` or `slack-user`. No match or several → `failed` |
+| `slack-handle` | a Slack display name: 1–80 printable characters (letters, marks, numbers, punctuation, symbols and the plain space, which can't lead or trail; no other spaces, no control or format characters), no `@` except an optional leading one, which is dropped | the user's `profile.display_name` (or `display_name_normalized`) only, case-insensitively, from a cached `users.list`, then a DM. Users without a display name can't be matched: use `slack-username`, `slack-email` or `slack-user`. No match or several → `failed` |
 | `slack-username` | a Slack username (`[a-z0-9._-]`, 1–80) | the user's `name` only (not the display name), case-insensitively, from the same cached `users.list`, then a DM. No match or several → `failed` |
 
 `slack-handle` and `slack-username` skip deleted users, bots and Slackbot. When several users
@@ -190,8 +190,9 @@ plugins:
 A rule action using `notify-owner` builds the target from the evidence's labels:
 `target: { expr: '"slack-username:" + subject.labels["owner"]' }`, with the rule guarded by
 `"owner" in subject.labels`. When the label holds the person's display name instead (as
-shown in Slack, e.g. `Alice Smith`), include `slack-handle:*` and build
-`"slack-handle:" + subject.labels["owner"]`.
+shown in Slack, e.g. `Alice Smith`), include `slack-handle:**` and build
+`"slack-handle:" + subject.labels["owner"]`. Use `**`, not `*`: in target globs `*` doesn't
+match `/`, and display names may contain one (`Alice Smith (she/her)`).
 
 ## Behaviour
 

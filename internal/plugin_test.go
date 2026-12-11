@@ -760,7 +760,7 @@ func TestDescribe(t *testing.T) {
 		SchemeChannel:  `^(#[a-z0-9._-]{1,80}|C[A-Z0-9]{8,})$`,
 		SchemeUser:     `^[UW][A-Z0-9]{8,}$`,
 		SchemeEmail:    `^[^@\s]+@[^@\s]+$`,
-		SchemeHandle:   `^@?[^@\s\x00-\x1f]([^@\x00-\x1f]{0,78}[^@\s\x00-\x1f])?$`,
+		SchemeHandle:   `^@?[^@\p{C}\p{Z}](?:(?:[^@\p{C}\p{Z}]| ){0,78}[^@\p{C}\p{Z}])?$`,
 		SchemeUsername: `^[a-z0-9._-]{1,80}$`,
 	}, patterns)
 	assert.True(t, json.Valid(m.GetPluginConfigSchema()))

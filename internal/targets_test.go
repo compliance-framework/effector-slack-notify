@@ -41,6 +41,8 @@ func TestResolve(t *testing.T) {
 		{"slack-handle:Grace Hopper", resolved{Conversation: "D0GRACE0001"}, ""},
 		{"slack-handle:grace hopper", resolved{Conversation: "D0GRACE0001"}, ""},
 		{"slack-handle:José", resolved{Conversation: "D0JOSE00001"}, ""},
+		{"slack-handle:Zoë 🚀", resolved{Conversation: "D0ZOE000001"}, ""},
+		{"slack-handle:Alice Smith (she/her)", resolved{Conversation: "D0ASMITH001"}, ""},
 		{"slack-handle:dave.smith", resolved{}, `no Slack user with display name "dave.smith" (slack-handle matches the display name only; users without one can't be matched by handle: use slack-username:, slack-email: or slack-user:)`},
 		{"slack-handle:frank", resolved{}, `no Slack user with display name "frank"`}, // a name, and no display name
 		{"slack-handle:gus", resolved{}, "slack-handle:gus is ambiguous: users U0BOB000001, U0GUS000001 have that display name; target one of them with slack-user:<ID>"},
@@ -52,6 +54,12 @@ func TestResolve(t *testing.T) {
 		{"slack-handle:@", resolved{}, "doesn't match"},
 		{"slack-handle:@@Alice", resolved{}, "doesn't match"},
 		{"slack-handle:Alice\nSmith", resolved{}, "doesn't match"},
+		{"slack-handle:Alice\u00a0Smith", resolved{}, "doesn't match"}, // NBSP: only the plain space is printable
+		{"slack-handle:\u00a0Alice", resolved{}, "doesn't match"},
+		{"slack-handle:Alice\u00a0", resolved{}, "doesn't match"},
+		{"slack-handle:Alice\x7f", resolved{}, "doesn't match"},                                    // DEL
+		{"slack-handle:Alice\u0085Smith", resolved{}, "doesn't match"},                             // a C1 control
+		{"slack-handle:Alice\u200bSmith", resolved{}, "doesn't match"},                             // a format character (zero-width space)
 		{"slack-handle:" + strings.Repeat("a", 80), resolved{}, "no Slack user with display name"}, // 80 characters pass the pattern
 		{"slack-handle:" + strings.Repeat("é", 80), resolved{}, "no Slack user with display name"},
 		{"slack-handle:" + strings.Repeat("a", 81), resolved{}, "doesn't match"},
