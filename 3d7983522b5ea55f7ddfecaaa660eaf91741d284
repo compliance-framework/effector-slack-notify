@@ -4,3 +4,7 @@ lisa-design:
 - slack-handle pattern ^@?[^@\s\x00-\x1f]([^@\x00-\x1f]{0,78}[^@\s\x00-\x1f])?$ : RE2 and JS compatible (no \p classes, which JS needs the u flag for), 1-80 chars after the optional @, no @ inside, no control chars, no leading/trailing whitespace.
 - Ambiguous errors list the matching user IDs and point at slack-user:<ID>; ambiguity never triggers the cache refresh (only notFound does).
 - README notify-owner example switched to slack-username:* since an "owner" label usually holds a username; the display-name variant is described alongside.
+
+lisa-design:
+- No `!` / BREAKING CHANGE footer although slack-handle changes meaning: 0.1.0 is unreleased (release-please PR still open), so there is no released consumer; a breaking marker would only add a misleading "BREAKING CHANGES" section to the first changelog. The PR body calls out the change instead (CORE-REL-001 considered and dismissed).
+- The api repo's effector-slack-notify LLD doc still describes slack-handle as the Slack name; updating it is out of scope for this PR by request.
