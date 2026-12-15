@@ -1,0 +1,2 @@
+lisa-design:
+- Only agent and api are bumped explicitly; every other go.mod change (OPA v1.23.0, aws-sdk, jwx, dropped x/crypto) is what go get + go mod tidy select from the final releases' module graph. Nothing is pinned below that.
