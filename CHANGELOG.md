@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.1.1](https://github.com/compliance-framework/effector-slack-notify/compare/v0.1.0...v0.1.1) (2026-12-21)
+
+
+### Bug Fixes
+
+* **deps:** update module google.golang.org/grpc to v1.85.1 ([#20](https://github.com/compliance-framework/effector-slack-notify/issues/20)) ([a9d3f12](https://github.com/compliance-framework/effector-slack-notify/commit/a9d3f1248d78d917b81d18c91c3c1e9d7fa72b5f))
+* **deps:** update module google.golang.org/grpc to v1.86.0 ([#22](https://github.com/compliance-framework/effector-slack-notify/issues/22)) ([9162f6a](https://github.com/compliance-framework/effector-slack-notify/commit/9162f6a314a379a05cf0659d3b48f5c844690cca))
+
 ## 0.1.0 (2026-12-15)
 
 
